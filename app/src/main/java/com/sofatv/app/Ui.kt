@@ -61,6 +61,7 @@ fun Root() {
                             Screen.Login -> LoginScreen()
                             Screen.Langs -> LangsScreen()
                             Screen.Groups -> GroupsScreen()
+                            Screen.NewVersion -> NewVersionScreen()
                             is Screen.Main -> MainScreen(s.tab)
                             is Screen.Detail -> DetailScreen(s.item)
                         }
@@ -427,7 +428,40 @@ private fun SettingsTab() {
         }
         Btn("Cambiar de cuenta", Modifier.fillMaxWidth(), fkey = "set:login") { Core.open(Screen.Login) }
         Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
+        val version = remember { Updater.current(act) }
+        Btn("Buscar actualizaciones", Modifier.fillMaxWidth(), fkey = "set:update") { Core.checkUpdate(act.applicationContext, asked = true) }
+        Text("Versión $version", color = Muted, fontSize = 14.sp)
         Core.api?.let { Text("Origen: ${(listOf(it.label) + Core.extras.map { e -> e.name }).joinToString()}", color = Muted, fontSize = 14.sp) }
+    }
+}
+
+@Composable
+private fun NewVersionScreen() {
+    val ctx = LocalContext.current.applicationContext
+    val u = Core.update ?: return
+    val scope = rememberCoroutineScope()
+    var status by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxSize().padding(48.dp), Arrangement.spacedBy(18.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+        Text("Hay una versión nueva: ${u.version}", fontSize = 28.sp)
+        Text("Tienes la ${Updater.current(ctx)}. Se conservan tu cuenta, favoritos y ajustes.\nLa tele te pedirá confirmar y, la primera vez, permitir que Sofá TV instale aplicaciones.",
+            color = Muted, fontSize = 16.sp, lineHeight = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Btn("Actualizar", initial = true) {
+                if (busy) return@Btn
+                busy = true; status = "Descargando…"
+                scope.launch {
+                    status = try {
+                        val f = withContext(Dispatchers.IO) { Updater.download(ctx, u) { p -> scope.launch { status = "Descargando… $p %" } } }
+                        Updater.install(ctx, f); "Confirma la instalación en la tele. Si no aparece, pulsa Actualizar otra vez."
+                    } catch (e: java.io.IOException) { e.message.orEmpty() }
+                    catch (e: android.content.ActivityNotFoundException) { "Este aparato no permite instalar desde la app" }
+                    busy = false
+                }
+            }
+            Btn("Ahora no") { Core.back() }
+        }
+        Text(status, color = Accent, fontSize = 15.sp)
     }
 }
 

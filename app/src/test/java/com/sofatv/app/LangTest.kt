@@ -1,7 +1,9 @@
 package com.sofatv.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LangTest {
@@ -60,6 +62,11 @@ class LangTest {
         assertEquals(listOf("Bélica"), Genre.parse("War & Politics")); assertEquals(emptyList<String>(), Genre.parse("Película de TV"))
         assertEquals("|", Genre.pack(emptyList())); assertEquals(listOf("Crimen", "Drama"), Genre.unpack(Genre.pack(listOf("Crimen", "Drama"))))
         assertEquals(listOf("Comedia", "Drama"), Genre.parse("Comédie / Drame"))
+    }
+
+    @Test fun versions() {
+        assertTrue(Updater.newer("0.8", "0.7.2")); assertTrue(Updater.newer("v0.10", "0.9")); assertTrue(Updater.newer("1.0.1", "1.0"))
+        assertFalse(Updater.newer("0.8", "0.8")); assertFalse(Updater.newer("0.8.0", "0.8")); assertFalse(Updater.newer("0.7.9", "0.8")); assertFalse(Updater.newer("", "0.8"))
     }
 
     @Test fun tags() {

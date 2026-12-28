@@ -1,12 +1,45 @@
 # Sofá TV
 
-Reproductor IPTV (Xtream Codes o lista M3U) para Fire TV y Android TV, manejable desde el móvil con un QR.
-Admite una cuenta principal y varias listas M3U añadidas.
+Reproductor IPTV para Fire TV y Android TV que se maneja también desde el móvil: escaneas un QR y lo usas como mando, teclado y buscador.
+
+**La app no incluye canales, películas ni listas.** Cada persona añade las suyas y es responsable de tener derecho a verlas.
+
+## Qué hace
+
+- Se conecta con una cuenta Xtream Codes o un enlace M3U, y admite más listas M3U a la vez.
+- Filtra por idioma TV, películas y series, cada una por separado.
+- Ordena películas y series por género si el proveedor lo indica.
+- Tiene buscador en cada sección, favoritos, «Seguir viendo» y últimos canales.
+- Prueba otra dirección si un servidor o un canal falla.
+- Añade con un botón la TDT en abierto de [TDTChannels](https://www.tdtchannels.com/), un proyecto ajeno a este.
+- Avisa cuando hay una versión nueva.
+
+## Instalación
+
+Requiere Fire OS 6 (Android 7.1) o posterior.
+
+1. Activa la depuración ADB en las opciones de desarrollador del Fire TV.
+2. Descarga el APK de [Releases](https://github.com/damagr/sofa-tv/releases/latest).
+3. Instálalo desde un ordenador de la misma red:
+
+       adb connect IP_DEL_FIRE_TV:5555
+       adb install -r SofaTV-X.Y.Z.apk
+
+Después, la app avisa de las versiones nuevas al abrirse. El sistema pide confirmar cada instalación y, la primera vez, permitir que Sofá TV instale aplicaciones.
+
+## Privacidad
+
+- La cuenta y las listas se guardan solo en el aparato.
+- La página del móvil la sirve la propia tele en la red local y exige la clave del QR. Va por HTTP sin cifrar: úsala solo en una red de confianza.
+- La app se conecta con tu proveedor, con las listas e imágenes que estas indiquen y, para buscar actualizaciones, con GitHub.
+
+## Desarrollo
 
     ./gradlew testDebugUnitTest assembleRelease    # APK en app/build/outputs/apk/release/
-    adb connect IP_DEL_FIRE_STICK:5555 && adb install -r app/build/outputs/apk/release/app-release.apk
+    python3 tools/mock_server.py                   # proveedor simulado, usuario y contraseña: demo
 
-`python3 tools/mock_server.py` levanta un proveedor simulado (usuario y contraseña: `demo`).
-Al subir a `master` un `versionName` nuevo, GitHub compila el APK y lo publica en Releases (firma con el secreto `KEYSTORE_B64`).
+Al subir a `master` un `versionName` nuevo (con su `versionCode`), GitHub compila el APK y lo publica en Releases. Lo firma con el secreto `KEYSTORE_B64`, un almacén de claves de depuración en base64. Un APK con otra firma no puede actualizar una instalación existente.
 
-Requiere Fire OS 6 o posterior. La clave de firma es la de depuración de este equipo: si se pierde, hay que desinstalar para actualizar.
+## Licencia
+
+[MIT](LICENSE)

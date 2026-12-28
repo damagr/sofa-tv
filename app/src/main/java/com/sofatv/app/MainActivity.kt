@@ -27,7 +27,7 @@ class MainActivity : ComponentActivity() {
         setContent { Root() }
     }
 
-    override fun onStart() { super.onStart(); Core.visible = true }
+    override fun onStart() { super.onStart(); Core.visible = true; Core.checkUpdate(applicationContext) }
     override fun onStop() { Core.visible = false; super.onStop() }
 
     override fun onDestroy() {

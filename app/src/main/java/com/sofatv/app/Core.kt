@@ -28,6 +28,7 @@ sealed interface Screen {
     data object Login : Screen
     data object Langs : Screen
     data object Groups : Screen
+    data object NewVersion : Screen
     data class Main(val tab: Tab) : Screen
     data class Detail(val item: Item) : Screen
 }
@@ -378,6 +379,25 @@ object Core {
     private val storeLock = Any()
     private fun store(x: Source, kind: Kind, cat: String): Set<String> = synchronized(storeLock) {
         db.store(x, kind, cat, cats(kind).map { it.id }.toSet() + cat)
+    }
+
+    // --- Actualizaciones ---
+    var update by mutableStateOf<Update?>(null)
+
+    /** Al abrir la app, como mucho una vez al día y sin molestar si falla; con [asked] siempre responde algo. */
+    fun checkUpdate(ctx: Context, asked: Boolean = false) {
+        if (!asked && System.currentTimeMillis() - prefs.getLong("updateCheck", 0) in 0..24 * 3600_000L) return
+        if (asked) message = "Buscando actualizaciones…"
+        scope.launch {
+            try {
+                val u = withContext(Dispatchers.IO) { Updater.check(ctx) }
+                update = u
+                if (u == null) { if (asked) message = "Ya tienes la última versión" }
+                else if (playing != null || stack.last() !is Screen.Main) return@launch // se vuelve a mirar en la próxima apertura
+                else open(Screen.NewVersion)
+                prefs.edit { putLong("updateCheck", System.currentTimeMillis()) }
+            } catch (e: java.io.IOException) { if (asked) message = e.message }
+        }
     }
 
     // --- Emparejamiento con el móvil ---
