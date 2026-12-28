@@ -45,9 +45,11 @@ label.c{display:flex;gap:10px;align-items:center;padding:9px 0}label.c input{wid
 
 <section id="conf" hidden>
   <h3>Cuenta</h3>
-  <p class="m">Pega el mensaje completo de tu proveedor: usuario, contraseña y servidores.</p>
+  <p class="m">Pega el mensaje completo de tu proveedor, o solo un enlace M3U.</p>
   <textarea id="acc" rows="6" aria-label="Datos de la cuenta" placeholder="Username: …&#10;Password: …&#10;HOST 1 : http://…"></textarea>
+  <select id="mode" aria-label="Forma de conexión"><option value="auto">Automático (recomendado)</option><option value="xtream">Usar los servidores (HOST)</option><option value="m3u">Usar el enlace M3U (LINK)</option></select>
   <div class="row"><button id="login">Conectar la tele</button></div>
+  <h3>Catálogo</h3><p class="m" id="cat-st"></p><div class="row"><button id="resync">Actualizar ahora</button></div>
   <h3>Idiomas</h3><div class="row" id="lk"></div><div id="langs"></div>
   <div class="row"><button id="savel">Guardar idiomas</button></div>
   <h3>Categorías sueltas</h3><p class="m">Corrige aquí lo que el filtro de idiomas no acierte.</p>
@@ -102,12 +104,14 @@ $('savel').onclick=run(async()=>{await api('langs',Object.fromEntries(Object.key
 async function loadC(){const k=lk,c=await api('cats?'+qs({kind:k,all:1}));if(k===lk){C=c;drawC()}}
 function drawC(){const k=lk,f=$('cf').value.toLowerCase();$('cats').replaceChildren(...C.filter(c=>c.name.toLowerCase().includes(f)).slice(0,300).map(c=>{const i=el('input',{type:'checkbox',checked:c.on,onchange:run(async()=>{c.on=i.checked;await api('cat',{kind:k,id:c.id,on:i.checked})})});return el('label',{className:'c'},i,c.name+' ',el('small',{textContent:c.lang}))}))}
 $('cf').oninput=drawC;
-$('login').onclick=run(async()=>{msg('Conectando…');await api('login',{text:$('acc').value});$('acc').value='';msg('Conectado. Ahora elige los idiomas.');for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1000));await conf();if(Object.values(L).some(x=>x.length))break}});
+$('resync').onclick=run(async()=>{await api('sync',{});poll()});
+$('login').onclick=run(async()=>{msg('Conectando…');await api('login',{text:$('acc').value,mode:$('mode').value});$('acc').value='';msg('Conectado. Ahora elige los idiomas.');for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1000));await conf();if(Object.values(L).some(x=>x.length))break}});
 
 const f=ms=>{const s=Math.floor(ms/1000),p=n=>String(n).padStart(2,'0');return (s>=3600?Math.floor(s/3600)+':'+p(Math.floor(s/60)%60):Math.floor(s/60))+':'+p(s%60)};
 let drag=false,first=true;
 async function poll(){try{const s=await api('state'),n=s.now;$('now').hidden=!n;
-  if(n){$('nn').textContent=n.name;$('vod').hidden=n.live;document.querySelectorAll('.v').forEach(b=>b.hidden=n.live);if(!drag){$('seek').max=n.dur;$('seek').value=n.pos}$('tt').textContent=(n.paused?'En pausa · ':'')+f(n.pos)+' / '+f(n.dur)}
+  $('cat-st').textContent=s.sync||('Se actualiza solo una vez al día. '+(s.synced?'Última vez: '+new Date(s.synced).toLocaleString('es'):'Aún sin completar.'));
+  if(n){$('nn').textContent=s.error?'⚠ '+s.error:n.name;$('nn').style.whiteSpace=s.error?'normal':'';$('vod').hidden=n.live;document.querySelectorAll('.v').forEach(b=>b.hidden=n.live);if(!drag){$('seek').max=n.dur;$('seek').value=n.pos}$('tt').textContent=(n.paused?'En pausa · ':'')+f(n.pos)+' / '+f(n.dur)}
   if(first){first=false;tab(s.logged?(store.get('t')||'mando'):'conf')}}catch(e){$('now').hidden=true;if(first){first=false;tab('mando');msg(e.message)}}}
 $('seek').oninput=()=>drag=true;$('seek').onchange=run(async()=>{drag=false;await api('player',{action:'to',value:+$('seek').value})});
 document.querySelectorAll('[data-p]').forEach(b=>b.onclick=run(async()=>{await api('player',{action:b.dataset.p,value:+(b.dataset.v||0)});poll()}));

@@ -54,8 +54,9 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
                 "player" -> ui { Core.playerAction?.invoke(b.getString("action"), b.optLong("value")) }
                 "login" -> {
                     val a = Paste.parse(b.getString("text")) ?: throw IllegalArgumentException("No encuentro usuario, contraseña y servidor en el texto")
-                    ui { Core.login(a) }
+                    ui { Core.login(a, b.optString("mode", "auto")) }
                 }
+                "sync" -> ui { Core.sync(force = true) }
                 "play" -> play(b)
                 "fav" -> { val x = find(kind(b.getString("kind")), b.getString("id")); ui { Core.fav(x) } }
                 "langs" -> {
@@ -68,7 +69,7 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
             return ok
         }
         return when (path) {
-            "state" -> JSONObject().put("logged", Core.api != null).put("sync", ui { Core.syncText }).apply {
+            "state" -> JSONObject().put("logged", Core.api != null).put("sync", ui { Core.syncText }).put("error", Core.playError ?: JSONObject.NULL).put("synced", Core.prefs.getLong("synced", 0)).apply {
                 Core.now?.let { put("now", JSONObject().put("name", it.item.name).put("live", it.item.kind == Kind.LIVE)
                     .put("pos", it.pos).put("dur", it.dur).put("paused", it.paused)) }
             }

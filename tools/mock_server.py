@@ -6,8 +6,8 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 CATS = {"live": ["ES | TDT", "ES | Deportes", "FR | Général", "[DE] Sport", "Kids"],
-        "vod": ["ES | Estrenos", "PELICULAS DE ACCION", "EN | Movies", "ES | Cine Latino"],
-        "series": ["ES | Series", "EN | Series"]}
+        "vod": ["ES | Estrenos", "PELICULAS DE ACCION", "EN | Movies", "ES | Cine Latino", "CIMA ES"],
+        "series": ["ES | Series", "EN | Series", "SRS ES"]}
 DIR = tempfile.mkdtemp(prefix="mockiptv")
 
 def make(path, secs, fmt):
@@ -41,12 +41,23 @@ class H(BaseHTTPRequestHandler):
             return self.js({
                 None: lambda: {"user_info": {"auth": 1, "status": "Active"}, "server_info": {}},
                 "get_live_categories": lambda: cats("live"), "get_vod_categories": lambda: cats("vod"), "get_series_categories": lambda: cats("series"),
-                "get_live_streams": lambda: items("live", c), "get_vod_streams": lambda: items("vod", c), "get_series": lambda: items("series", c),
+                "get_live_streams": lambda: items("live", c), # como algunos paneles reales: ignora category_id
+                "get_vod_streams": lambda: [x for i in range(len(CATS["vod"])) for x in items("vod", str(i + 1))], "get_series": lambda: items("series", c),
                 "get_vod_info": lambda: {"info": {"plot": "Película de prueba con carta de ajuste."}},
                 "get_short_epg": lambda: {"epg_listings": [{"title": base64.b64encode(t.encode()).decode(), "start_timestamp": str(now + i * 3600)} for i, t in enumerate(["Programa de ahora", "Programa siguiente"])]},
                 "get_series_info": lambda: {"info": {"plot": "Serie de prueba."}, "episodes": {str(s): [
                     {"id": str(int(q["series_id"]) * 100 + s * 10 + e), "episode_num": e, "title": f"Capítulo {e}", "container_extension": "mp4", "info": []} for e in range(1, 5)] for s in (1, 2)}},
             }.get(a, lambda: [])())
+        if u.path == "/n/gets.php":
+            if q.get("user") != "demo2": return self.send_error(404)
+            host = self.headers["Host"]; out = ["#EXTM3U"]
+            for i in range(1, 31): out += [f'#EXTINF:-1 tvg-logo="" group-title="[ES] TDT",Canal {i}', f"http://{host}/live/d/d/{i}.ts?h=x"]
+            for i in range(1, 31): out += [f'#EXTINF:-1 group-title="CIMA ES",Peli {i}', f"http://{host}/movie/d/d/{i}.mp4"]
+            for s in range(1, 3):
+                for e in range(1, 11): out += [f'#EXTINF:-1 group-title="SRS-ESP",Mi Serie S{s:02} E{e:02}', f"http://{host}/series/d/d/{s * 100 + e}.mp4"]
+            b = "\n".join(out).encode()
+            self.send_response(200); self.send_header("Content-Length", str(len(b))); self.end_headers(); return self.wfile.write(b)
+        if u.path == "/live/demo/demo/1002.ts": return self.send_error(403)
         if u.path.startswith("/live/") and u.path.endswith(".ts"): return self.file("live.ts", "video/mp2t")
         if u.path.startswith(("/movie/", "/series/")): return self.file("vod.mp4", "video/mp4")
         self.send_error(404)

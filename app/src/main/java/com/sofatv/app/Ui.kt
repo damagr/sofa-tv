@@ -161,16 +161,18 @@ private fun LoginScreen() {
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             Text("O escríbelo aquí", fontSize = 24.sp)
-            Field("Servidor (varios separados por espacios)", host, initial = true) { host = it }
+            Field("Servidor o enlace M3U (varios separados por espacios)", host, initial = true) { host = it }
             Field("Usuario", user) { user = it }
             Field("Contraseña", pass) { pass = it }
+            Text("Con un enlace M3U no hacen falta usuario ni contraseña.", color = Muted, fontSize = 13.sp)
             Btn("Entrar") {
-                val hosts = host.split(Regex("[\\s,]+")).filter { it.isNotBlank() }.mapNotNull(Paste::host)
-                if (hosts.isEmpty() || user.isBlank() || pass.isBlank()) { status = "Faltan datos"; return@Btn }
+                val m3u = Paste.urls(host).filter(Paste::isM3u)
+                val hosts = if (m3u.isNotEmpty()) emptyList() else host.split(Regex("[\\s,]+")).filter { it.isNotBlank() }.mapNotNull(Paste::host)
+                if (m3u.isEmpty() && (hosts.isEmpty() || user.isBlank() || pass.isBlank())) { status = "Faltan datos"; return@Btn }
                 status = "Conectando…"
-                scope.launch { try { Core.login(Account(hosts, user.trim(), pass.trim())) } catch (e: java.io.IOException) { status = e.message.orEmpty() } }
+                scope.launch { try { Core.login(Account(hosts, user.trim(), pass.trim(), m3u)) } catch (e: java.io.IOException) { status = e.message.orEmpty() } }
             }
-            Text(status, color = Accent, fontSize = 15.sp)
+            Text(Core.syncText.ifEmpty { status }, color = Accent, fontSize = 15.sp)
         }
     }
 }
@@ -359,7 +361,7 @@ private fun SettingsTab() {
         Btn("Actualizar el catálogo ahora", Modifier.fillMaxWidth()) { Core.sync(true) }
         Btn("Cambiar de cuenta", Modifier.fillMaxWidth(), fkey = "set:login") { Core.open(Screen.Login) }
         Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
-        Core.api?.let { Text("Servidor en uso: ${it.host}", color = Muted, fontSize = 14.sp) }
+        Core.api?.let { Text("Origen: ${it.label}", color = Muted, fontSize = 14.sp) }
     }
 }
 

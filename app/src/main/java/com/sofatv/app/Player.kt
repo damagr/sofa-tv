@@ -28,13 +28,25 @@ import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
+/** Ante un rechazo o un servidor mudo no insiste con la misma URL: la pantalla ya prueba la siguiente. */
+@androidx.annotation.OptIn(UnstableApi::class)
+private object FastFail : DefaultLoadErrorHandlingPolicy() {
+    override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
+        if (generateSequence(info.exception as Throwable?) { it.cause }.any { it is HttpDataSource.InvalidResponseCodeException || it is java.net.SocketTimeoutException }) C.TIME_UNSET
+        else super.getRetryDelayMsFor(info)
+}
+
+private val REFUSED = setOf(401, 403, 406, 429)
 private enum class Panel { NONE, LIST, TRACKS }
 private data class Choice(val label: String, val selected: Boolean, val apply: () -> Unit)
 
@@ -60,7 +72,21 @@ fun PlayerScreen(p: Playing) {
     val current by rememberUpdatedState(p)
     val urls = remember(item.key) { Core.api?.urls(item).orEmpty() }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
-    val latestRetry = rememberUpdatedState { if (attempt < urls.lastIndex) { attempt++; true } else false }
+    var waits by remember(item.key) { mutableIntStateOf(0) }
+    /** Devuelve null si va a reintentar, o el mensaje definitivo. */
+    val latestRetry = rememberUpdatedState<(PlaybackException) -> String?> { e ->
+        val http = generateSequence(e as Throwable?) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        when {
+            // Al cambiar de canal el proveedor tarda en liberar la conexión anterior: un reintento con pausa.
+            http in REFUSED && waits == 0 -> { waits = 1; null }
+            http in REFUSED -> "El proveedor rechaza la conexión ($http). Suele pasar si la cuenta ya se usa en otro dispositivo o app."
+            attempt < urls.lastIndex -> { attempt++; null }
+            http != null -> "El proveedor respondió con el error $http"
+            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "El servidor de vídeo del proveedor no responde"
+            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "No se puede conectar con el servidor de vídeo del proveedor"
+            else -> "No se puede reproducir (${e.errorCodeName})"
+        }
+    }
 
     fun showInfo() { infoUntil = System.currentTimeMillis() + 4000 }
     fun go(delta: Int) {
@@ -71,8 +97,8 @@ fun PlayerScreen(p: Playing) {
     }
 
     val player = remember {
-        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(15000)
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http))
+        val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(10000)
+        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http).setLoadErrorHandlingPolicy(FastFail))
             .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
     }
     fun save() {
@@ -95,12 +121,12 @@ fun PlayerScreen(p: Playing) {
                 }
             }
             override fun onPlayerError(e: PlaybackException) {
-                if (!latestRetry.value()) { buffering = false; error = "No se puede reproducir (${e.errorCodeName})" }
+                latestRetry.value(e)?.let { buffering = false; error = it }
             }
             override fun onIsPlayingChanged(x: Boolean) { paused = !player.playWhenReady }
         }
         player.addListener(l)
-        onDispose { save(); Core.now = null; player.release() }
+        onDispose { save(); Core.now = null; Core.playError = null; player.release() }
     }
 
     LaunchedEffect(item.key) {
@@ -111,8 +137,10 @@ fun PlayerScreen(p: Playing) {
             epg = withContext(Dispatchers.IO) { runCatching { Core.api?.epg(item) }.getOrNull().orEmpty() }
         }
     }
-    LaunchedEffect(item.key, attempt) {
-        val url = urls.getOrNull(attempt) ?: return@LaunchedEffect
+    LaunchedEffect(error) { Core.playError = error }
+    LaunchedEffect(item.key, attempt, waits) {
+        val url = urls.getOrNull(attempt) ?: run { error = "Este contenido ya no está en el catálogo"; return@LaunchedEffect }
+        if (waits > 0) delay(3000)
         val carry = if (player.currentMediaItem?.mediaId == item.key) player.currentPosition else 0L
         player.stop() // una sola conexión a la vez
         val start = if (live) 0 else maxOf(carry, withContext(Dispatchers.IO) { Core.db.progress(item)?.pos ?: 0L })
@@ -186,7 +214,7 @@ fun PlayerScreen(p: Playing) {
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView({ PlayerView(it).apply { useController = false; this.player = player; keepScreenOn = true; isFocusable = false } }, Modifier.fillMaxSize())
         if (error != null) Text(error!!, Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(20.dp), Color.White, fontSize = 20.sp)
-        else if (buffering) Text("Cargando…", Modifier.align(Alignment.Center), Color.White, fontSize = 20.sp)
+        else if (buffering) Text(if (attempt > 0) "Probando servidor ${attempt + 1} de ${urls.size}…" else "Cargando…", Modifier.align(Alignment.Center), Color.White, fontSize = 20.sp)
 
         val info = paused || infoUntil > System.currentTimeMillis()
         LaunchedEffect(infoUntil) { delay((infoUntil - System.currentTimeMillis()).coerceAtLeast(0) + 50); infoUntil = 0 }

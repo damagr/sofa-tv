@@ -83,16 +83,31 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
 
     fun clearManual(kind: Kind) = writableDatabase.execSQL("UPDATE cat SET manual=NULL WHERE kind=?", arrayOf(kind.name))
 
-    fun saveItems(kind: Kind, cat: String, list: List<Item>) = tx {
-        delete("item", "kind=? AND cat=?", arrayOf(kind.name, cat))
+    /**
+     * Descarga con [Source.fetch] y guarda por lotes: catálogos de cientos de miles de títulos no caben
+     * en memoria, y una transacción única bloquearía favoritos e historial.
+     */
+    fun store(src: Source, kind: Kind, cat: String, wanted: Set<String>): Set<String> {
+        val seen = HashSet<String>(); val batch = ArrayList<Pair<String, Item>>(500); var ord = 0
+        fun flush() { val from = ord; ord += batch.size; if (batch.isNotEmpty()) insert(batch, from, seen); batch.clear() }
+        val done = src.fetch(kind, cat, wanted) { c, x -> batch += c to x; if (batch.size >= 500) flush() }
+        flush()
+        tx { done.forEach { c ->
+            if (c !in seen) delete("item", "kind=? AND cat=?", arrayOf(kind.name, c))
+            execSQL("UPDATE cat SET synced=1 WHERE kind=? AND id=?", arrayOf(kind.name, c))
+        } }
+        return done
+    }
+
+    private fun insert(list: List<Pair<String, Item>>, from: Int, seen: MutableSet<String>) = tx {
+        list.forEach { (c, x) -> if (seen.add(c)) delete("item", "kind=? AND cat=?", arrayOf(x.kind.name, c)) }
         compileStatement("INSERT OR REPLACE INTO item(kind,id,cat,name,norm,img,ext,ord) VALUES(?,?,?,?,?,?,?,?)").use { st ->
-            list.forEachIndexed { i, x ->
-                st.bindString(1, kind.name); st.bindString(2, x.id); st.bindString(3, cat); st.bindString(4, x.name)
-                st.bindString(5, Lang.plain(x.name).lowercase()); st.bindString(6, x.img); st.bindString(7, x.ext); st.bindLong(8, i.toLong())
+            list.forEachIndexed { i, (cat, x) ->
+                st.bindString(1, x.kind.name); st.bindString(2, x.id); st.bindString(3, cat); st.bindString(4, x.name)
+                st.bindString(5, Lang.plain(x.name).lowercase()); st.bindString(6, x.img); st.bindString(7, x.ext); st.bindLong(8, (from + i).toLong())
                 st.executeInsert()
             }
         }
-        execSQL("UPDATE cat SET synced=1 WHERE kind=? AND id=?", arrayOf(kind.name, cat))
     }
 
     /** Borra el contenido de las categorías que ya no se quieren ver. */
@@ -101,13 +116,20 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
             delete("item", "kind=? AND cat=?", arrayOf(kind.name, it))
             execSQL("UPDATE cat SET synced=0 WHERE kind=? AND id=?", arrayOf(kind.name, it))
         }
+        if (kind == Kind.SERIES) execSQL("DELETE FROM item WHERE kind='EPISODE' AND cat NOT IN (SELECT id FROM item WHERE kind='SERIES')")
     }
 
     fun items(kind: Kind, cat: String) =
         query("SELECT kind,id,name,img,ext FROM item WHERE kind=? AND cat=? ORDER BY ord", kind.name, cat) { item(it, false) }
 
-    fun find(kind: Kind, id: String): Item? =
+    /** Con categoría si se conoce (episodios); si no, busca en las del tipo. */
+    fun fresh(x: Item): Item? = if (x.parent.isEmpty()) inCatalog(x.kind, x.id)
+        else query("SELECT kind,id,name,img,ext FROM item WHERE kind=? AND cat=? AND id=?", x.kind.name, x.parent, x.id) { item(it, false) }.firstOrNull()
+
+    private fun inCatalog(kind: Kind, id: String) =
         query("SELECT kind,id,name,img,ext FROM item WHERE kind=? AND id=? LIMIT 1", kind.name, id) { item(it, false) }.firstOrNull()
+
+    fun find(kind: Kind, id: String): Item? = inCatalog(kind, id)
             ?: query("SELECT kind,id,name,img,ext,parent FROM fav WHERE kind=? AND id=?", kind.name, id) { item(it) }.firstOrNull()
             ?: query("SELECT kind,id,name,img,ext,parent FROM hist WHERE kind=? AND id=?", kind.name, id) { item(it) }.firstOrNull()
 
@@ -149,7 +171,23 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
 
 class AuthException : IOException("Usuario o contraseña incorrectos, o cuenta caducada")
 
-class Xtream(val account: Account, first: String?) {
+/** De dónde sale el catálogo: un servidor Xtream o una lista M3U. */
+interface Source {
+    val label: String
+    fun check()
+    /** Vuelve a bajar lo que se guarde en local, si procede. */
+    fun refresh() {}
+    fun categories(kind: Kind): List<Pair<String, String>>
+    /** Pide [cat]; si la fuente lo entrega todo junto, aprovecha las [wanted]. Devuelve las categorías completas. */
+    fun fetch(kind: Kind, cat: String, wanted: Set<String>, add: (String, Item) -> Unit): Set<String>
+    fun series(s: Item): SeriesInfo
+    fun plot(movie: Item): String
+    fun epg(ch: Item): List<String>
+    fun urls(x: Item): List<String>
+}
+
+class Xtream(val account: Account, first: String?) : Source {
+    override val label get() = host
     @Volatile var host: String = first?.takeIf { it in account.hosts } ?: account.hosts.first()
         private set
     /** El host que funciona primero, luego el resto. */
@@ -173,33 +211,36 @@ class Xtream(val account: Account, first: String?) {
         throw IOException("Ningún servidor responde (${last.message ?: last.javaClass.simpleName})")
     }
 
-    fun login() = call(null) { r ->
+    override fun check() = call(null) { r ->
         val u = JSONObject(r.readText()).getJSONObject("user_info")
         if (u.optString("auth") != "1" || u.optString("status", "Active").let { it.isNotEmpty() && it != "Active" && it != "null" }) throw AuthException()
     }
 
-    fun categories(kind: Kind): List<Pair<String, String>> = call(kind.cats) { r ->
-        rows(r).map { it["category_id"].orEmpty() to it["category_name"].orEmpty() }.filter { it.first.isNotEmpty() }
+    override fun categories(kind: Kind): List<Pair<String, String>> = call(kind.cats) { r ->
+        buildList { rows(r) { row -> row["category_id"]?.takeIf { it.isNotEmpty() }?.let { add(it to row["category_name"].orEmpty()) } } }
     }
 
-    fun items(kind: Kind, cat: String): List<Item> = call(kind.list, "category_id" to cat) { r ->
-        rows(r).filter { row ->
-            // Algunos paneles ignoran category_id y devuelven todo.
-            val c = row["category_id"]; c.isNullOrEmpty() || c == cat || cat in row["category_ids"].orEmpty().split(",")
-        }.mapNotNull { row ->
-            val id = row[if (kind == Kind.SERIES) "series_id" else "stream_id"] ?: return@mapNotNull null
-            Item(kind, id, row["name"].orEmpty().trim(), row[if (kind == Kind.SERIES) "cover" else "stream_icon"].orEmpty(),
-                row["container_extension"].orEmpty())
+    override fun fetch(kind: Kind, cat: String, wanted: Set<String>, add: (String, Item) -> Unit): Set<String> =
+        call(kind.list, "category_id" to cat) { r ->
+            var everything = false // algunos paneles ignoran category_id y devuelven el catálogo entero
+            rows(r) { row ->
+                val id = row[if (kind == Kind.SERIES) "series_id" else "stream_id"] ?: return@rows
+                val own = (row["category_ids"].orEmpty().split(",") + row["category_id"].orEmpty()).filter { it.isNotEmpty() }.toSet()
+                val x = Item(kind, id, row["name"].orEmpty().trim(), row[if (kind == Kind.SERIES) "cover" else "stream_icon"].orEmpty(),
+                    row["container_extension"].orEmpty())
+                if (own.isEmpty() || cat in own) add(cat, x) else everything = true
+                own.forEach { if (it != cat && it in wanted) add(it, x) }
+            }
+            if (everything) wanted + cat else setOf(cat)
         }
-    }
 
-    private val wanted = setOf("category_id", "category_ids", "category_name", "series_id", "stream_id", "name", "cover", "stream_icon", "container_extension")
+    private val fields = setOf("category_id", "category_ids", "category_name", "series_id", "stream_id", "name", "cover", "stream_icon", "container_extension")
 
     /** Lectura en streaming: las listas pueden pesar decenas de MB. */
-    private fun rows(r: Reader): List<Map<String, String>> {
+    private fun rows(r: Reader, each: (Map<String, String>) -> Unit) {
         val j = JsonReader(r).apply { isLenient = true }
-        if (j.peek() != JsonToken.BEGIN_ARRAY) { j.skipValue(); return emptyList() }
-        return buildList {
+        if (j.peek() != JsonToken.BEGIN_ARRAY) { j.skipValue(); return }
+        run {
             j.beginArray()
             while (j.hasNext()) {
                 if (j.peek() != JsonToken.BEGIN_OBJECT) { j.skipValue(); continue }
@@ -208,7 +249,7 @@ class Xtream(val account: Account, first: String?) {
                 while (j.hasNext()) {
                     val k = j.nextName()
                     when {
-                        k !in wanted -> j.skipValue()
+                        k !in fields -> j.skipValue()
                         j.peek() == JsonToken.STRING || j.peek() == JsonToken.NUMBER -> row[k] = j.nextString()
                         j.peek() == JsonToken.BEGIN_ARRAY -> {
                             val l = ArrayList<String>(); j.beginArray()
@@ -218,13 +259,13 @@ class Xtream(val account: Account, first: String?) {
                         else -> j.skipValue()
                     }
                 }
-                j.endObject(); add(row)
+                j.endObject(); each(row)
             }
             j.endArray()
         }
     }
 
-    fun series(s: Item): SeriesInfo = call("get_series_info", "series_id" to s.id) { r ->
+    override fun series(s: Item): SeriesInfo = call("get_series_info", "series_id" to s.id) { r ->
         val o = JSONObject(r.readText())
         val eps = o.opt("episodes")
         val groups: List<Pair<String, JSONArray>> = when (eps) {
@@ -242,12 +283,12 @@ class Xtream(val account: Account, first: String?) {
         })
     }
 
-    fun plot(movie: Item): String = call("get_vod_info", "vod_id" to movie.id) { r ->
+    override fun plot(movie: Item): String = call("get_vod_info", "vod_id" to movie.id) { r ->
         JSONObject(r.readText()).optJSONObject("info").let { i -> i.text("plot").ifEmpty { i.text("description") } }
     }
 
     /** Programa actual y siguiente, si el proveedor da guía. */
-    fun epg(ch: Item): List<String> = call("get_short_epg", "stream_id" to ch.id, "limit" to "2") { r ->
+    override fun epg(ch: Item): List<String> = call("get_short_epg", "stream_id" to ch.id, "limit" to "2") { r ->
         val a = JSONObject(r.readText()).optJSONArray("epg_listings") ?: JSONArray()
         val f = java.text.SimpleDateFormat("HH:mm", java.util.Locale.ROOT)
         (0 until minOf(2, a.length())).map { i ->
@@ -259,7 +300,7 @@ class Xtream(val account: Account, first: String?) {
     }
 
     /** Todas las direcciones posibles, por orden de preferencia. */
-    fun urls(x: Item): List<String> = hosts.flatMap { h ->
+    override fun urls(x: Item): List<String> = hosts.flatMap { h ->
         val exts = if (x.kind == Kind.LIVE) listOf("ts", "m3u8") else listOf(x.ext.ifEmpty { "mp4" })
         exts.map { ext ->
             h.toHttpUrl().newBuilder().addPathSegment(x.kind.path).addPathSegment(account.user).addPathSegment(account.pass)
