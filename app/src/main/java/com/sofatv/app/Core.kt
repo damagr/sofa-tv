@@ -25,13 +25,14 @@ import java.security.SecureRandom
 sealed interface Screen {
     data object Login : Screen
     data object Langs : Screen
+    data object Groups : Screen
     data class Main(val tab: Tab) : Screen
     data class Detail(val item: Item) : Screen
 }
 
 enum class Tab(val label: String, val kind: Kind? = null) {
     HOME("Inicio"), LIVE("TV", Kind.LIVE), MOVIE("Películas", Kind.MOVIE), SERIES("Series", Kind.SERIES),
-    SEARCH("Buscar"), PHONE("Móvil"), SETTINGS("Ajustes")
+    PHONE("Móvil"), SETTINGS("Ajustes")
 }
 
 /** Reproducción en curso: una lista (canales o episodios) y la posición en ella. */
@@ -53,8 +54,8 @@ class Browse(val kind: Kind) {
     var query by mutableStateOf("")
     var found by mutableStateOf<List<Item>?>(null)
     var foundGrid = LazyGridState()
-    /** Menú por temática en vez de por categorías del proveedor. */
-    var byGenre by mutableStateOf(false)
+    /** Menú por temática (lo normal) o por los grupos del proveedor. */
+    var byGenre by mutableStateOf(true)
     var genres by mutableStateOf<List<Pair<String, Int>>?>(null)
     var job: Job? = null
 }
@@ -86,9 +87,8 @@ object Core {
     /** Avanza cada pocas películas clasificadas. */
     var genreVersion by mutableIntStateOf(0)
     var genreText by mutableStateOf("")
-    var query by mutableStateOf("")
     var browse = Kind.main.associateWith { Browse(it) }
-    private fun newBrowse() = Kind.main.associateWith { k -> Browse(k).apply { byGenre = prefs.getBoolean("genre_$k", false) } }
+    private fun newBrowse() = Kind.main.associateWith { k -> Browse(k).apply { byGenre = prefs.getBoolean("genre_$k", true) } }
 
     /** Foco: se recuerda al salir de una pantalla y se restaura al volver. */
     var focused: String? = null
@@ -233,7 +233,10 @@ object Core {
         }
         version++; sync()
     }
-    fun setCat(kind: Kind, id: String, on: Boolean) { db.setManual(kind, id, on); version++; sync() }
+    fun setCat(kind: Kind, id: String, on: Boolean) = setCats(kind, listOf(id), on)
+    fun setCats(kind: Kind, ids: List<String>, on: Boolean) { db.setManual(kind, ids, on); version++; sync() }
+    /** Grupos que se ofrecen en Ajustes: los de las listas añadidas y los del idioma elegido. */
+    fun groups(kind: Kind): List<Cat> { val l = langs(kind); return db.cats(kind).filter { wanted(it.copy(manual = null), l) || it.manual == true } }
 
     // --- Sincronización ---
     private var syncJob: Job? = null
@@ -324,7 +327,7 @@ object Core {
                     while (!mayClassify()) delay(3000)
                     val src = api as? Xtream ?: return@launch
                     val ok = withContext(Dispatchers.IO) {
-                        try { val i = src.movie(x); if (src === api) db.saveGenres(Kind.MOVIE, x.id, i.genres); true }
+                        try { val i = src.movie(x); if (src === api) db.saveInfo(x, i); true }
                         catch (e: java.io.IOException) { false }
                     }
                     if (ok) { errors = 0; if (++n % 25 == 0) report() } else { skip += x.id; if (++errors >= 5) break }
@@ -339,7 +342,7 @@ object Core {
 
     fun openCat(kind: Kind, id: String) {
         val b = browse.getValue(kind)
-        val genre = id.startsWith(Genre.PREFIX) // crece mientras se clasifica: se vuelve a leer
+        val genre = id.startsWith(Genre.PREFIX) && id != Genre.ALL // crece mientras se clasifica: se vuelve a leer
         if (b.cat == id && (b.job?.isActive == true || b.items.isNotEmpty() && !genre)) return
         val quiet = b.cat == id && b.items.isNotEmpty()
         if (b.cat != id) b.grid = LazyGridState()
@@ -356,7 +359,7 @@ object Core {
     }
 
     /** Desde la base local; si aún no se ha descargado, la pide en el momento. */
-    fun load(kind: Kind, cat: String): List<Item> = if (cat.startsWith(Genre.PREFIX)) db.byGenre(kind, cat.removePrefix(Genre.PREFIX)) else db.items(kind, cat).ifEmpty {
+    fun load(kind: Kind, cat: String): List<Item> = if (cat == Genre.ALL) db.all(kind) else if (cat.startsWith(Genre.PREFIX)) db.byGenre(kind, cat.removePrefix(Genre.PREFIX)) else db.items(kind, cat).ifEmpty {
         // Se relee de la base porque ahí ya no hay ids repetidos, que romperían las listas.
         of(cat)?.let { x -> if (db.cats(kind).none { it.id == cat && it.synced }) store(x, kind, cat); db.items(kind, cat) } ?: emptyList()
     }
@@ -381,7 +384,6 @@ object Core {
         if (api == null) return
         val kind = (stack.last() as? Screen.Main)?.tab?.kind
         if (playing == null && kind != null) { browse.getValue(kind).query = t; return }
-        query = t
-        if ((stack.last() as? Screen.Main)?.tab != Tab.SEARCH || playing != null) tab(Tab.SEARCH)
+        if (t.isNotBlank()) message = "Para buscar, entra en TV, Películas o Series"
     }
 }

@@ -4,6 +4,8 @@ package com.sofatv.app
 object Genre {
     /** Las temáticas viajan como una categoría más, con este prefijo. */
     const val PREFIX = "#g:"
+    /** Sin nombre detrás: todos los títulos de la sección. */
+    const val ALL = PREFIX
 
     private val stems = listOf(
         "Acción" to "accion|action", "Aventura" to "aventur|adventure", "Animación" to "animac|animation",

@@ -35,11 +35,12 @@ data class Item(val kind: Kind, val id: String, val name: String, val img: Strin
 }
 
 data class Progress(val item: Item, val pos: Long, val dur: Long)
-data class MovieInfo(val plot: String, val genres: List<String>)
+/** [audio]: idioma que declara el proveedor ("spa", "eng"…), vacío si no lo dice. */
+data class MovieInfo(val plot: String, val genres: List<String>, val audio: String = "")
 data class Season(val name: String, val episodes: List<Item>)
 data class SeriesInfo(val plot: String, val seasons: List<Season>)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 2) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -50,16 +51,21 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 2) {
         genres(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) { if (old < 2) genres(db) }
+    override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
+        if (old < 2) genres(db) else if (old < 3) db.execSQL("ALTER TABLE genre ADD COLUMN audio TEXT")
+    }
 
     /** Aparte de item para que sobreviva a cada actualización del catálogo. */
     private fun genres(db: SQLiteDatabase) {
-        db.execSQL("CREATE TABLE genre(kind TEXT,id TEXT,genres TEXT,PRIMARY KEY(kind,id)) WITHOUT ROWID")
+        db.execSQL("CREATE TABLE genre(kind TEXT,id TEXT,genres TEXT,audio TEXT,PRIMARY KEY(kind,id)) WITHOUT ROWID")
         db.execSQL("CREATE INDEX item_id ON item(kind,id)")
     }
 
-    fun saveGenres(kind: Kind, id: String, l: List<String>) =
-        writableDatabase.execSQL("INSERT OR REPLACE INTO genre VALUES(?,?,?)", arrayOf(kind.name, id, Genre.pack(l)))
+    fun saveInfo(x: Item, i: MovieInfo) =
+        writableDatabase.execSQL("INSERT OR REPLACE INTO genre(kind,id,genres,audio) VALUES(?,?,?,?)", arrayOf(x.kind.name, x.id, Genre.pack(i.genres), i.audio))
+    fun audio(x: Item): String = query("SELECT audio FROM genre WHERE kind=? AND id=?", x.kind.name, x.id) { it.getString(0).orEmpty() }.firstOrNull().orEmpty()
+    fun count(kind: Kind): Int = query("SELECT count(DISTINCT id) FROM item WHERE kind=?", kind.name) { it.getInt(0) }.first()
+    fun all(kind: Kind) = query("SELECT kind,id,name,img,ext FROM item WHERE kind=? GROUP BY id ORDER BY min(ord)", kind.name) { item(it, false) }
     fun genres(x: Item): List<String> = query("SELECT genres FROM genre WHERE kind=? AND id=?", x.kind.name, x.id) { Genre.unpack(it.getString(0)) }.firstOrNull().orEmpty()
 
     /** Géneros con cuántos títulos tiene cada uno, por orden alfabético. */
@@ -75,10 +81,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 2) {
 
     /** Películas de la cuenta principal todavía sin consultar, en el orden del proveedor. */
     fun moviesWithoutGenre(limit: Int) = query(
-        "SELECT i.kind,i.id,i.name,i.img,i.ext FROM item i LEFT JOIN genre g ON g.kind=i.kind AND g.id=i.id WHERE i.kind='MOVIE' AND g.id IS NULL AND ${Tag.sql("i.id", "")} GROUP BY i.id ORDER BY min(i.ord) LIMIT $limit") { item(it, false) }
+        "SELECT i.kind,i.id,i.name,i.img,i.ext FROM item i LEFT JOIN genre g ON g.kind=i.kind AND g.id=i.id WHERE i.kind='MOVIE' AND g.audio IS NULL AND ${Tag.sql("i.id", "")} GROUP BY i.id ORDER BY min(i.ord) LIMIT $limit") { item(it, false) }
     /** Clasificadas y total. */
     fun movieGenreProgress(): Pair<Int, Int> = query(
-        "SELECT count(DISTINCT g.id),count(DISTINCT i.id) FROM item i LEFT JOIN genre g ON g.kind=i.kind AND g.id=i.id WHERE i.kind='MOVIE' AND ${Tag.sql("i.id", "")}") { it.getInt(0) to it.getInt(1) }.first()
+        "SELECT count(DISTINCT CASE WHEN g.audio IS NOT NULL THEN g.id END),count(DISTINCT i.id) FROM item i LEFT JOIN genre g ON g.kind=i.kind AND g.id=i.id WHERE i.kind='MOVIE' AND ${Tag.sql("i.id", "")}") { it.getInt(0) to it.getInt(1) }.first()
 
     private fun <T> query(sql: String, vararg a: String, map: (Cursor) -> T): List<T> =
         readableDatabase.rawQuery(sql, a).use { c -> buildList { while (c.moveToNext()) add(map(c)) } }
@@ -114,6 +120,8 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 2) {
     fun setManual(kind: Kind, id: String, on: Boolean) =
         writableDatabase.execSQL("UPDATE cat SET manual=? WHERE kind=? AND id=?", arrayOf<Any>(if (on) 1 else 0, kind.name, id))
 
+    fun setManual(kind: Kind, ids: List<String>, on: Boolean) = tx { ids.forEach { setManual(kind, it, on) } }
+
     fun clearManual(kind: Kind) = writableDatabase.execSQL("UPDATE cat SET manual=NULL WHERE kind=? AND ${Tag.sql("id", "")}", arrayOf(kind.name))
 
     /**
@@ -139,7 +147,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 2) {
                 st.bindString(1, x.kind.name); st.bindString(2, x.id); st.bindString(3, cat); st.bindString(4, x.name)
                 st.bindString(5, Lang.plain(x.name).lowercase()); st.bindString(6, x.img); st.bindString(7, x.ext); st.bindLong(8, (from + i).toLong())
                 st.executeInsert()
-                if (x.genre.isNotEmpty()) execSQL("INSERT OR REPLACE INTO genre VALUES(?,?,?)", arrayOf(x.kind.name, x.id, Genre.pack(Genre.parse(x.genre))))
+                if (x.genre.isNotEmpty()) execSQL("INSERT OR REPLACE INTO genre(kind,id,genres,audio) VALUES(?,?,?,'')", arrayOf(x.kind.name, x.id, Genre.pack(Genre.parse(x.genre))))
             }
         }
     }
@@ -346,7 +354,8 @@ class Xtream(val account: Account, first: String?) : Source {
     override fun movie(x: Item): MovieInfo = call("get_vod_info", "vod_id" to x.id) { r ->
         val t = r.readText() // una ficha rota cuenta como "sin datos", no como servidor caído
         val i = runCatching { JSONObject(t).optJSONObject("info") }.getOrNull()
-        MovieInfo(i.text("plot").ifEmpty { i.text("description") }, Genre.parse(i.text("genre")))
+        MovieInfo(i.text("plot").ifEmpty { i.text("description") }, Genre.parse(i.text("genre")),
+            i?.optJSONObject("audio")?.optJSONObject("tags").text("language"))
     }
 
     /** Programa actual y siguiente, si el proveedor da guía. */

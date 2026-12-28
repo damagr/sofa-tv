@@ -56,7 +56,7 @@ label.c{display:flex;gap:10px;align-items:center;padding:9px 0}label.c input{wid
   <h3>Catálogo</h3><p class="m" id="cat-st"></p><div class="row"><button id="resync">Actualizar ahora</button></div>
   <h3>Idiomas</h3><div class="row" id="lk"></div><div id="langs"></div>
   <div class="row"><button id="savel">Guardar idiomas</button></div>
-  <h3>Categorías sueltas</h3><p class="m">Corrige aquí lo que el filtro de idiomas no acierte.</p>
+  <h3>Qué canales y categorías se ven</h3><p class="m">Desmarca lo que no quieras, como grupos de la TDT.</p>
   <input id="cf" type="search" placeholder="Filtrar categorías" aria-label="Filtrar categorías"><div id="cats"></div>
 </section>
 
@@ -84,16 +84,16 @@ function chips(box,cur,cb){box.replaceChildren(...Object.entries(K).map(([k,n])=
 const explore=run(async()=>{drawKinds();
   const [c,g]=await Promise.all([api('cats?'+qs({kind})),kind==='LIVE'?[]:api('genres?'+qs({kind}))]);
   const group=(label,l)=>{const o=el('optgroup',{},...l.map(x=>el('option',{value:x.id,textContent:x.name})));o.label=label;return o};
-  $('cat').replaceChildren(el('option',{value:'fav',textContent:'★ Favoritos'}),...(g.length?[group('Temáticas',g)]:[]),group('Categorías',c));
-  const s=store.get('cat'+kind); if(s&&[...c,...g].some(x=>x.id===s))$('cat').value=s; else if(c[0])$('cat').value=c[0].id; await items()});
-const items=run(async()=>{const n=++seq,cat=$('cat').value;store.set('cat'+kind,cat);$('list').textContent='Cargando…';
+  $('cat').replaceChildren(el('option',{value:'fav',textContent:'★ Favoritos'}),...(g.length?[group('Categorías',g)]:[]),group(g.length?'Grupos del proveedor':'Categorías',c));
+  const s=store.get('sel'+kind); if(s&&[...c,...g].some(x=>x.id===s))$('cat').value=s; else if(g[0]||c[0])$('cat').value=(g[0]||c[0]).id; await items()});
+const items=run(async()=>{const n=++seq,cat=$('cat').value;store.set('sel'+kind,cat);$('list').textContent='Cargando…';
   try{const l=await api('items?'+qs({kind,cat}));if(n===seq)show(l,cat)}catch(e){if(n===seq)$('list').textContent=e.message}});
 $('cat').onchange=items;
-let st,all=false; const typed=()=>$('q').value.trim();
-function drawKinds(){const q=typed();$('kinds').replaceChildren(...Object.entries(q?{...K,ALL:'Todo'}:K).map(([k,n])=>el('button',{textContent:n,className:k===(q&&all?'ALL':kind)?'on':'',onclick:()=>{all=k==='ALL';if(!all){kind=k;store.set('kind',k)}ver()}})));
+let st; const typed=()=>$('q').value.trim();
+function drawKinds(){const q=typed();$('kinds').replaceChildren(...Object.entries(K).map(([k,n])=>el('button',{textContent:n,className:k===kind?'on':'',onclick:()=>{kind=k;store.set('kind',k);ver()}})));
   $('q').placeholder='Buscar en '+K[kind];$('cat').hidden=!!q}
-const find=run(async()=>{drawKinds();const q=typed(),n=++seq,l=await api('search?'+qs(all?{q}:{q,kind}));if(n===seq)show(l,'')});
-const ver=()=>{if(typed())return find();all=false;return explore()};
+const find=run(async()=>{drawKinds();const q=typed(),n=++seq,l=await api('search?'+qs({q,kind}));if(n===seq)show(l,'')});
+const ver=()=>{if(typed())return find();return explore()};
 $('q').oninput=()=>{clearTimeout(st);st=setTimeout(ver,300)};
 function show(l,cat,from=0){
   if(!from)$('list').replaceChildren(...(l.length?[]:[el('p',{className:'m',textContent:'No hay nada aquí'})]));

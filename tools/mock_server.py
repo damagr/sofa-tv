@@ -43,7 +43,7 @@ class H(BaseHTTPRequestHandler):
                 "get_live_categories": lambda: cats("live"), "get_vod_categories": lambda: cats("vod"), "get_series_categories": lambda: cats("series"),
                 "get_live_streams": lambda: items("live", c), # como algunos paneles reales: ignora category_id
                 "get_vod_streams": lambda: [x for i in range(len(CATS["vod"])) for x in items("vod", str(i + 1))], "get_series": lambda: items("series", c),
-                "get_vod_info": lambda: {"info": {"genre": ["Terror, Suspense", "Comedia / Drama", ""][int(q["vod_id"]) % 3], "plot": "Película de prueba con carta de ajuste."}},
+                "get_vod_info": lambda: {"info": {"audio": {"tags": {"language": ["spa", "eng", "und"][int(q["vod_id"]) % 3]}}, "genre": ["Terror, Suspense", "Comedia / Drama", ""][int(q["vod_id"]) % 3], "plot": "Película de prueba con carta de ajuste."}},
                 "get_short_epg": lambda: {"epg_listings": [{"title": base64.b64encode(t.encode()).decode(), "start_timestamp": str(now + i * 3600)} for i, t in enumerate(["Programa de ahora", "Programa siguiente"])]},
                 "get_series_info": lambda: {"info": {"plot": "Serie de prueba."}, "episodes": {str(s): [
                     {"id": str(int(q["series_id"]) * 100 + s * 10 + e), "episode_num": e, "title": f"Capítulo {e}", "container_extension": "mp4", "info": []} for e in range(1, 5)] for s in (1, 2)}},

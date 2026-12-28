@@ -85,10 +85,9 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
                     if (all || on) a.put(JSONObject().put("id", c.id).put("name", c.name).put("lang", Lang.names[c.lang]).put("on", on)) }
             } }
             "genres" -> JSONArray().also { a -> val k = kind(q["kind"])
-                Core.db.genreCounts(k).forEach { (g, n) -> a.put(JSONObject().put("id", Genre.PREFIX + g).put("name", "$g ($n)")) } }
+                Core.db.genreCounts(k).let { l -> if (l.isEmpty()) l else listOf("" to Core.db.count(k)) + l }.forEach { (g, n) -> a.put(JSONObject().put("id", Genre.PREFIX + g).put("name", "${g.ifEmpty { "Todas" }} ($n)")) } }
             "items" -> { val k = kind(q["kind"]); out(if (q["cat"] == "fav") Core.db.favs(k) else Core.load(k, q["cat"].orEmpty())) }
-            "search" -> JSONArray().also { a -> val only = q["kind"]?.let(::kind)
-                (if (only != null) listOf(only) else Kind.main).forEach { k -> val r = out(Core.db.search(k, q["q"].orEmpty(), if (only != null) 200 else 40)); for (i in 0 until r.length()) a.put(r[i]) } }
+            "search" -> out(Core.db.search(kind(q["kind"]), q["q"].orEmpty(), 200))
             "series" -> JSONArray().also { a ->
                 find(Kind.SERIES, q["id"].orEmpty()).let { s -> Core.of(s)?.series(s) }?.seasons?.forEach { a.put(JSONObject().put("name", it.name).put("episodes", out(it.episodes))) }
             }
