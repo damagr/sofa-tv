@@ -1,0 +1,64 @@
+name: APK
+
+# Al subir a master un versionName nuevo, compila la app y la publica como release.
+on:
+  push:
+    branches: [master]
+    paths: [app/build.gradle.kts]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Comprobar si la versión es nueva
+        id: version
+        run: |
+          v=$(sed -nE 's/^ *versionName = "([0-9][0-9A-Za-z.-]*)".*/\1/p' app/build.gradle.kts)
+          [ -n "$v" ] || { echo "::error::No encuentro versionName en app/build.gradle.kts"; exit 1; }
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/v$v" --jq '.[].ref')
+          if grep -qxF "refs/tags/v$v" <<< "$tags"; then
+            echo "::notice::La versión $v ya está publicada"
+          else
+            echo "name=$v" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Con otra clave, la tele no dejaría actualizar sin desinstalar antes.
+      - name: Preparar la clave de firma
+        if: steps.version.outputs.name
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
+        run: |
+          [ -n "$KEYSTORE_B64" ] || { echo "::error::Falta el secreto KEYSTORE_B64 con la clave de firma"; exit 1; }
+          mkdir -p ~/.android
+          base64 -d <<< "$KEYSTORE_B64" > ~/.android/debug.keystore
+
+      - uses: actions/setup-java@v6
+        if: steps.version.outputs.name
+        with:
+          distribution: temurin
+          java-version: 21
+          cache: gradle
+
+      - name: Probar y compilar
+        if: steps.version.outputs.name
+        run: ./gradlew testDebugUnitTest assembleRelease --console=plain
+
+      - name: Publicar
+        if: steps.version.outputs.name
+        env:
+          VERSION: ${{ steps.version.outputs.name }}
+        run: |
+          mv app/build/outputs/apk/release/app-release.apk "SofaTV-$VERSION.apk"
+          gh release create "v$VERSION" "SofaTV-$VERSION.apk" --target "$GITHUB_SHA" --title "Sofá TV $VERSION" --generate-notes
