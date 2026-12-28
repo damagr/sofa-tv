@@ -45,6 +45,10 @@ class Browse(val kind: Kind) {
     var status by mutableStateOf("")
     var catList = LazyListState()
     var grid = LazyGridState()
+    /** Búsqueda dentro de la sección; con texto, la rejilla muestra [found] en vez de la categoría. */
+    var query by mutableStateOf("")
+    var found by mutableStateOf<List<Item>?>(null)
+    var foundGrid = LazyGridState()
     var job: Job? = null
 }
 
@@ -259,6 +263,8 @@ object Core {
         val sink = textSink
         if (playing == null && sink != null) { sink(t); return }
         if (api == null) return
+        val kind = (stack.last() as? Screen.Main)?.tab?.kind
+        if (playing == null && kind != null) { browse.getValue(kind).query = t; return }
         query = t
         if ((stack.last() as? Screen.Main)?.tab != Tab.SEARCH || playing != null) tab(Tab.SEARCH)
     }

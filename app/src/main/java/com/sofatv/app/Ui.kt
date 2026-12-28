@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
@@ -110,25 +111,32 @@ fun Bar(f: Float) = Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerS
 
 /** Campo que solo abre el teclado al pulsar OK; mientras está enfocado, recibe lo que se escriba en el móvil. */
 @Composable
-fun Field(label: String, value: String, modifier: Modifier = Modifier, initial: Boolean = false, onChange: (String) -> Unit) {
+fun Field(label: String, value: String, modifier: Modifier = Modifier, initial: Boolean = false, hint: String? = null, onChange: (String) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val change by rememberUpdatedState(onChange)
     val sink: (String) -> Unit = remember { { t -> change(t) } }
     DisposableEffect(Unit) { onDispose { if (Core.textSink === sink) Core.textSink = null } }
     val req = remember { FocusRequester() }
     Column(modifier) {
-        Text(label, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
+        if (hint == null) Text(label, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
         if (editing) {
             var had by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { req.requestFocus() }
+            val focus = LocalFocusManager.current
             BasicTextField(value, onChange, Modifier.fillMaxWidth().focusRequester(req)
+                // El campo se queda con ↑ y ↓; con un mando eso dejaría el foco atrapado.
+                .onPreviewKeyEvent {
+                    val dir = when (it.key) { Key.DirectionUp -> FocusDirection.Up; Key.DirectionDown -> FocusDirection.Down; else -> null }
+                    if (dir != null && it.type == KeyEventType.KeyDown) focus.moveFocus(dir)
+                    dir != null
+                }
                 .onFocusChanged { if (it.isFocused) had = true else if (had) editing = false }
                 .clip(RoundedCornerShape(10.dp)).background(Panel1).border(3.dp, Accent, RoundedCornerShape(10.dp)).padding(14.dp),
                 singleLine = true, textStyle = TextStyle(Ink, fontSize = 17.sp), cursorBrush = SolidColor(Accent),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { Core.restore = "field:$label"; editing = false }))
         } else FocusBox({ editing = true }, Modifier.fillMaxWidth(), "field:$label", initial, onFocus = { Core.textSink = sink }) {
-            Text(value.ifEmpty { "Pulsa OK o escribe desde el móvil" }, Modifier.padding(14.dp), if (value.isEmpty()) Muted else Ink, fontSize = 17.sp, maxLines = 1)
+            Text(value.ifEmpty { hint ?: "Pulsa OK o escribe desde el móvil" }, Modifier.padding(14.dp), if (value.isEmpty()) Muted else Ink, fontSize = 17.sp, maxLines = 1)
         }
     }
 }
@@ -306,21 +314,44 @@ private fun BrowseTab(kind: Kind) {
     LaunchedEffect(cats) { Core.openCat(kind, cats.firstOrNull { it.id == b.cat }?.id ?: cats.first().id) }
     var pending by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(pending) { pending?.let { delay(300); Core.openCat(kind, it) } }
+    val searching = b.query.isNotBlank()
+    val content = remember { FocusRequester() } // → desde cualquier categoría va al contenido, no a la casilla
+    val scope = rememberCoroutineScope()
+    // Lo enfocado desaparece con los resultados: se espera a la rejilla nueva y se enfoca.
+    fun clear() { b.query = ""; scope.launch { delay(150); runCatching { content.requestFocus() } } }
+    BackHandler(searching) { clear() }
+    LaunchedEffect(b.query, v) {
+        if (!searching) { b.found = null; return@LaunchedEffect }
+        delay(250)
+        val r = withContext(Dispatchers.IO) { Core.db.search(kind, b.query, 200) }
+        if (r != b.found) { b.foundGrid = LazyGridState(); b.found = r }
+    }
     Row(Modifier.fillMaxSize().padding(start = 48.dp)) {
         LazyColumn(Modifier.width(250.dp).focusRestorer(), b.catList, PaddingValues(bottom = 27.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             items(cats, { it.id }) { c ->
-                FocusBox({ Core.openCat(kind, c.id) }, Modifier.fillMaxWidth(), "cat:${c.id}", selected = c.id == b.cat, onFocus = { pending = c.id }) {
+                FocusBox({ b.query = ""; Core.openCat(kind, c.id) }, Modifier.fillMaxWidth().focusProperties { right = content }, "cat:${c.id}", selected = !searching && c.id == b.cat,
+                    onFocus = { if (!searching) pending = c.id }) {
                     Text(c.name, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
         Spacer(Modifier.width(18.dp))
-        Box(Modifier.fillMaxSize()) {
-            if (b.status.isNotEmpty()) Text(b.status, Modifier.padding(20.dp), Muted, fontSize = 17.sp)
-            else LazyVerticalGrid(GridCells.Fixed(if (kind == Kind.LIVE) 4 else 5), Modifier.fillMaxSize(), b.grid,
+        Column(Modifier.fillMaxSize()) {
+            Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 48.dp, bottom = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+                Field("Buscar en ${kind.label}", b.query, Modifier.weight(1f), hint = "Buscar en ${kind.label}…") { b.query = it }
+                if (searching) Btn("✕ Quitar") { clear() }
+            }
+            val found = b.found
+            Box(Modifier.fillMaxSize().focusRequester(content).focusGroup()) {
+            if (searching && found != null && found.isEmpty()) Text("Nada en ${kind.label} con «${b.query}»", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+            else if (searching && found == null) Text("Buscando…", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+            else if (!searching && b.status.isNotEmpty()) Text(b.status, Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+            else LazyVerticalGrid(GridCells.Fixed(if (kind == Kind.LIVE) 4 else 5), Modifier.fillMaxSize(), if (searching) b.foundGrid else b.grid,
                 PaddingValues(start = 6.dp, end = 48.dp, top = 6.dp, bottom = 27.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(b.items, { it.id }) { Card(it, b.items, "grid:") }
+                val shown = if (searching) found.orEmpty() else b.items
+                items(shown, { it.id }) { Card(it, shown, "grid:") }
+            }
             }
         }
     }

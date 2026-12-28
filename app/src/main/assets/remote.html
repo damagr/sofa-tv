@@ -70,21 +70,26 @@ const run=f=>async(...a)=>{try{return await f(...a)}catch(e){msg(e.message)}};
 const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
 const qs=o=>new URLSearchParams(o);
 
-function tab(t){for(const s of ['mando','ver','conf'])$(s).hidden=s!==t;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));store.set('t',t);if(t==='ver')explore();if(t==='conf')conf()}
+function tab(t){for(const s of ['mando','ver','conf'])$(s).hidden=s!==t;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));store.set('t',t);if(t==='ver')ver();if(t==='conf')conf()}
 document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
 document.querySelectorAll('[data-k]').forEach(b=>b.onclick=run(()=>{navigator.vibrate&&navigator.vibrate(15);return api('key',{key:b.dataset.k})}));
 let tt; $('txt').oninput=()=>{clearTimeout(tt);tt=setTimeout(run(()=>api('text',{text:$('txt').value})),250)};
 
 let kind=store.get('kind')||'LIVE', seq=0;
 function chips(box,cur,cb){box.replaceChildren(...Object.entries(K).map(([k,n])=>el('button',{textContent:n,className:k===cur?'on':'',onclick:()=>cb(k)})))}
-const explore=run(async()=>{chips($('kinds'),kind,k=>{kind=k;store.set('kind',k);explore()});
+const explore=run(async()=>{drawKinds();
   const c=await api('cats?'+qs({kind}));
   $('cat').replaceChildren(el('option',{value:'fav',textContent:'★ Favoritos'}),...c.map(x=>el('option',{value:x.id,textContent:x.name})));
   const s=store.get('cat'+kind); if(s&&c.some(x=>x.id===s))$('cat').value=s; else if(c[0])$('cat').value=c[0].id; await items()});
 const items=run(async()=>{const n=++seq,cat=$('cat').value;store.set('cat'+kind,cat);$('list').textContent='Cargando…';
   try{const l=await api('items?'+qs({kind,cat}));if(n===seq)show(l,cat)}catch(e){if(n===seq)$('list').textContent=e.message}});
 $('cat').onchange=items;
-let st; $('q').oninput=()=>{clearTimeout(st);st=setTimeout(run(async()=>{const q=$('q').value.trim();$('explore').hidden=!!q;if(!q)return explore();const n=++seq,l=await api('search?'+qs({q}));if(n===seq)show(l,'')}),300)};
+let st,all=false; const typed=()=>$('q').value.trim();
+function drawKinds(){const q=typed();$('kinds').replaceChildren(...Object.entries(q?{...K,ALL:'Todo'}:K).map(([k,n])=>el('button',{textContent:n,className:k===(q&&all?'ALL':kind)?'on':'',onclick:()=>{all=k==='ALL';if(!all){kind=k;store.set('kind',k)}ver()}})));
+  $('q').placeholder='Buscar en '+K[kind];$('cat').hidden=!!q}
+const find=run(async()=>{drawKinds();const q=typed(),n=++seq,l=await api('search?'+qs(all?{q}:{q,kind}));if(n===seq)show(l,'')});
+const ver=()=>{if(typed())return find();all=false;return explore()};
+$('q').oninput=()=>{clearTimeout(st);st=setTimeout(ver,300)};
 function show(l,cat,from=0){
   if(!from)$('list').replaceChildren(...(l.length?[]:[el('p',{className:'m',textContent:'No hay nada aquí'})]));
   for(const x of l.slice(from,from+100)){

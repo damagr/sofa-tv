@@ -80,7 +80,8 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
                     if (all || on) a.put(JSONObject().put("id", c.id).put("name", c.name).put("lang", Lang.names[c.lang]).put("on", on)) }
             } }
             "items" -> { val k = kind(q["kind"]); out(if (q["cat"] == "fav") Core.db.favs(k) else Core.load(k, q["cat"].orEmpty())) }
-            "search" -> JSONArray().also { a -> Kind.main.forEach { k -> val r = out(Core.db.search(k, q["q"].orEmpty())); for (i in 0 until r.length()) a.put(r[i]) } }
+            "search" -> JSONArray().also { a -> val only = q["kind"]?.let(::kind)
+                (if (only != null) listOf(only) else Kind.main).forEach { k -> val r = out(Core.db.search(k, q["q"].orEmpty(), if (only != null) 200 else 40)); for (i in 0 until r.length()) a.put(r[i]) } }
             "series" -> JSONArray().also { a ->
                 Core.api?.series(find(Kind.SERIES, q["id"].orEmpty()))?.seasons?.forEach { a.put(JSONObject().put("name", it.name).put("episodes", out(it.episodes))) }
             }

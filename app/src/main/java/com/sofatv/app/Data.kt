@@ -133,13 +133,13 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
             ?: query("SELECT kind,id,name,img,ext,parent FROM fav WHERE kind=? AND id=?", kind.name, id) { item(it) }.firstOrNull()
             ?: query("SELECT kind,id,name,img,ext,parent FROM hist WHERE kind=? AND id=?", kind.name, id) { item(it) }.firstOrNull()
 
-    fun search(kind: Kind, text: String): List<Item> {
+    fun search(kind: Kind, text: String, limit: Int = 40): List<Item> {
         val words = Lang.plain(text).lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
         val esc = words.map { "%" + it.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%" }
         return query(
             "SELECT kind,id,name,img,ext FROM item WHERE kind=?" + " AND norm LIKE ? ESCAPE '\\'".repeat(words.size) +
-                " GROUP BY id ORDER BY length(name) LIMIT 40", kind.name, *esc.toTypedArray()) { item(it, false) }
+                " GROUP BY id ORDER BY length(name) LIMIT $limit", kind.name, *esc.toTypedArray()) { item(it, false) }
     }
 
     fun favs(kind: Kind) = query("SELECT kind,id,name,img,ext,parent FROM fav WHERE kind=? ORDER BY ts", kind.name) { item(it) }
