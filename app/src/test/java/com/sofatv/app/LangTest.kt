@@ -53,6 +53,15 @@ class LangTest {
         assertEquals(listOf("Mi Serie", "02", "03", ""), M3u.episode(l[2].name))
     }
 
+    @Test fun genres() {
+        assertEquals(listOf("Acción", "Aventura"), Genre.parse("Action & Adventure"))
+        assertEquals(Genre.parse("Sci-Fi & Fantasy"), Genre.parse("Ciencia ficción y fantasía"))
+        assertEquals(listOf("Drama", "Suspense", "Terror"), Genre.parse("Terror, Suspense, Drama"))
+        assertEquals(listOf("Bélica"), Genre.parse("War & Politics")); assertEquals(emptyList<String>(), Genre.parse("Película de TV"))
+        assertEquals("|", Genre.pack(emptyList())); assertEquals(listOf("Crimen", "Drama"), Genre.unpack(Genre.pack(listOf("Crimen", "Drama"))))
+        assertEquals(listOf("Comedia", "Drama"), Genre.parse("Comédie / Drame"))
+    }
+
     @Test fun tags() {
         assertEquals("@12:", Tag.of("@12:TDT")); assertEquals("", Tag.of("4130")); assertEquals("", Tag.of("[ES] @1:x"))
         val a = M3uEntry(Kind.LIVE, "G", "Uno", "", "http://h/playlist.m3u8?id=1"); val b = M3uEntry(Kind.LIVE, "G", "Dos", "", "http://h/playlist.m3u8?id=2")

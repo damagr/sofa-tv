@@ -82,9 +82,10 @@ let tt; $('txt').oninput=()=>{clearTimeout(tt);tt=setTimeout(run(()=>api('text',
 let kind=store.get('kind')||'LIVE', seq=0;
 function chips(box,cur,cb){box.replaceChildren(...Object.entries(K).map(([k,n])=>el('button',{textContent:n,className:k===cur?'on':'',onclick:()=>cb(k)})))}
 const explore=run(async()=>{drawKinds();
-  const c=await api('cats?'+qs({kind}));
-  $('cat').replaceChildren(el('option',{value:'fav',textContent:'★ Favoritos'}),...c.map(x=>el('option',{value:x.id,textContent:x.name})));
-  const s=store.get('cat'+kind); if(s&&c.some(x=>x.id===s))$('cat').value=s; else if(c[0])$('cat').value=c[0].id; await items()});
+  const [c,g]=await Promise.all([api('cats?'+qs({kind})),kind==='LIVE'?[]:api('genres?'+qs({kind}))]);
+  const group=(label,l)=>{const o=el('optgroup',{},...l.map(x=>el('option',{value:x.id,textContent:x.name})));o.label=label;return o};
+  $('cat').replaceChildren(el('option',{value:'fav',textContent:'★ Favoritos'}),...(g.length?[group('Temáticas',g)]:[]),group('Categorías',c));
+  const s=store.get('cat'+kind); if(s&&[...c,...g].some(x=>x.id===s))$('cat').value=s; else if(c[0])$('cat').value=c[0].id; await items()});
 const items=run(async()=>{const n=++seq,cat=$('cat').value;store.set('cat'+kind,cat);$('list').textContent='Cargando…';
   try{const l=await api('items?'+qs({kind,cat}));if(n===seq)show(l,cat)}catch(e){if(n===seq)$('list').textContent=e.message}});
 $('cat').onchange=items;
@@ -123,7 +124,7 @@ $('login').onclick=run(async()=>{msg('Conectando…');await api('login',{text:$(
 const f=ms=>{const s=Math.floor(ms/1000),p=n=>String(n).padStart(2,'0');return (s>=3600?Math.floor(s/3600)+':'+p(Math.floor(s/60)%60):Math.floor(s/60))+':'+p(s%60)};
 let drag=false,first=true;
 async function poll(){try{const s=await api('state'),n=s.now;$('now').hidden=!n;
-  $('cat-st').textContent=s.sync||('Se actualiza solo una vez al día. '+(s.synced?'Última vez: '+new Date(s.synced).toLocaleString('es'):'Aún sin completar.'));
+  $('cat-st').textContent=s.sync||('Se actualiza solo una vez al día. '+(s.synced?'Última vez: '+new Date(s.synced).toLocaleString('es'):'Aún sin completar.'))+(s.genres?' · '+s.genres:'');
   if(n){$('nn').textContent=s.error?'⚠ '+s.error:n.name;$('nn').style.whiteSpace=s.error?'normal':'';$('vod').hidden=n.live;document.querySelectorAll('.v').forEach(b=>b.hidden=n.live);if(!drag){$('seek').max=n.dur;$('seek').value=n.pos}$('tt').textContent=(n.paused?'En pausa · ':'')+f(n.pos)+' / '+f(n.dur)}
   if(first){first=false;tab(s.logged?(store.get('t')||'mando'):'conf')}}catch(e){$('now').hidden=true;if(first){first=false;tab('mando');msg(e.message)}}}
 $('seek').oninput=()=>drag=true;$('seek').onchange=run(async()=>{drag=false;await api('player',{action:'to',value:+$('seek').value})});

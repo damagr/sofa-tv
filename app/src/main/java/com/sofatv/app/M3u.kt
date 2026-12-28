@@ -127,7 +127,7 @@ class M3uSource(
             .map { (t, l) -> Season("Temporada $t", l.sortedBy { num(it, 2) }) })
     }
 
-    override fun plot(movie: Item) = ""
+    override fun movie(x: Item) = MovieInfo("", emptyList())
     override fun epg(ch: Item) = emptyList<String>()
     /** Favoritos e historial guardan la URL de entonces: se prefiere la de la última lista. */
     override fun urls(x: Item) = (Core.db.fresh(x)?.ext ?: x.ext).split("\n").filter { it.startsWith("http") }

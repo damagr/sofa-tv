@@ -308,11 +308,17 @@ private fun HomeTab() {
 private fun BrowseTab(kind: Kind) {
     val b = Core.browse.getValue(kind)
     val v = Core.version
-    val cats = remember(v) { Core.cats(kind) }
-    if (cats.isEmpty()) {
+    val real = remember(v) { Core.cats(kind) }
+    if (real.isEmpty()) {
         Text(Core.syncText.ifEmpty { "No hay categorías con los idiomas elegidos. Cámbialos en Ajustes." }, Modifier.padding(48.dp), Muted, fontSize = 18.sp); return
     }
-    LaunchedEffect(cats) { Core.openCat(kind, cats.firstOrNull { it.id == b.cat }?.id ?: cats.first().id) }
+    val gv = Core.genreVersion
+    LaunchedEffect(v, gv, b.byGenre) { if (b.byGenre) b.genres = withContext(Dispatchers.IO) { Core.db.genreCounts(kind) } }
+    val genres = b.genres
+    val cats = remember(real, genres, b.byGenre) {
+        if (b.byGenre) genres.orEmpty().map { (g, n) -> Cat(kind, Genre.PREFIX + g, "$g  ($n)", "", null, true) } else real
+    }
+    LaunchedEffect(cats) { if (cats.isNotEmpty()) Core.openCat(kind, cats.firstOrNull { it.id == b.cat }?.id ?: cats.first().id) }
     var pending by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(pending) { pending?.let { delay(300); Core.openCat(kind, it) } }
     val searching = b.query.isNotBlank()
@@ -335,17 +341,20 @@ private fun BrowseTab(kind: Kind) {
                     Text(c.name, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
+            if (b.byGenre && kind == Kind.MOVIE && Core.genreText.isNotEmpty()) item { Text(Core.genreText, Modifier.padding(8.dp), Muted, fontSize = 12.sp) }
         }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.fillMaxSize()) {
             Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 48.dp, bottom = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
                 Field("Buscar en ${kind.label}", b.query, Modifier.weight(1f), hint = "Buscar en ${kind.label}…") { b.query = it }
                 if (searching) Btn("✕ Quitar") { clear() }
+                else if (kind != Kind.LIVE) Btn(if (b.byGenre) "Ver por categorías" else "Ver por temática") { Core.setByGenre(kind, !b.byGenre); b.catList = LazyListState() }
             }
             val found = b.found
             Box(Modifier.fillMaxSize().focusRequester(content).focusGroup()) {
             if (searching && found != null && found.isEmpty()) Text("Nada en ${kind.label} con «${b.query}»", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
             else if (searching && found == null) Text("Buscando…", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+            else if (!searching && b.byGenre && cats.isEmpty()) Text(if (genres == null) "Cargando…" else "Todavía no hay títulos clasificados por temática.", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
             else if (!searching && b.status.isNotEmpty()) Text(b.status, Modifier.padding(20.dp), Muted, fontSize = 17.sp)
             else LazyVerticalGrid(GridCells.Fixed(if (kind == Kind.LIVE) 4 else 5), Modifier.fillMaxSize(), if (searching) b.foundGrid else b.grid,
                 PaddingValues(start = 6.dp, end = 48.dp, top = 6.dp, bottom = 27.dp),
@@ -406,12 +415,13 @@ private fun SettingsTab() {
 private fun DetailScreen(x: Item) {
     val v = Core.version
     var plot by remember { mutableStateOf("") }
+    var genres by remember { mutableStateOf(Core.db.genres(x)) }
     var info by remember { mutableStateOf<SeriesInfo?>(cache?.takeIf { it.first == x.key }?.second) }
     var status by remember { mutableStateOf("") }
     val fav = remember(v) { Core.db.favs(x.kind).any { it.id == x.id } }
     LaunchedEffect(Unit) {
         try {
-            if (x.kind == Kind.MOVIE) plot = withContext(Dispatchers.IO) { Core.of(x)?.plot(x).orEmpty() }
+            if (x.kind == Kind.MOVIE) withContext(Dispatchers.IO) { Core.of(x)?.movie(x)?.also { Core.db.saveGenres(x.kind, x.id, it.genres) } }?.let { plot = it.plot; genres = it.genres }
             else if (info == null) { status = "Cargando episodios…"; info = withContext(Dispatchers.IO) { Core.of(x)?.series(x) }; cache = info?.let { x.key to it }; status = "" }
         } catch (e: java.io.IOException) { if (x.kind == Kind.SERIES) status = e.message.orEmpty() }
     }
@@ -423,6 +433,7 @@ private fun DetailScreen(x: Item) {
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             Text(x.name, Modifier.padding(end = 48.dp), fontSize = 28.sp, maxLines = 2, lineHeight = 34.sp)
+            if (genres.isNotEmpty()) Text(genres.joinToString(" · "), color = Accent, fontSize = 14.sp)
             Text((info?.plot ?: plot), Modifier.padding(end = 48.dp), Muted, fontSize = 15.sp, maxLines = if (x.kind == Kind.MOVIE) 10 else 3, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (x.kind == Kind.MOVIE) {

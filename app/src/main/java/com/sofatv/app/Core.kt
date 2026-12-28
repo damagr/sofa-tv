@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +53,9 @@ class Browse(val kind: Kind) {
     var query by mutableStateOf("")
     var found by mutableStateOf<List<Item>?>(null)
     var foundGrid = LazyGridState()
+    /** Menú por temática en vez de por categorías del proveedor. */
+    var byGenre by mutableStateOf(false)
+    var genres by mutableStateOf<List<Pair<String, Int>>?>(null)
     var job: Job? = null
 }
 
@@ -79,8 +83,12 @@ object Core {
     var message by mutableStateOf<String?>(null)
     /** Cambia cuando cambian categorías, favoritos o historial. */
     var version by mutableIntStateOf(0)
+    /** Avanza cada pocas películas clasificadas. */
+    var genreVersion by mutableIntStateOf(0)
+    var genreText by mutableStateOf("")
     var query by mutableStateOf("")
     var browse = Kind.main.associateWith { Browse(it) }
+    private fun newBrowse() = Kind.main.associateWith { k -> Browse(k).apply { byGenre = prefs.getBoolean("genre_$k", false) } }
 
     /** Foco: se recuerda al salir de una pantalla y se restaura al volver. */
     var focused: String? = null
@@ -96,6 +104,7 @@ object Core {
     fun init(ctx: Context) {
         db = Db(ctx)
         prefs = ctx.getSharedPreferences("sofa", Context.MODE_PRIVATE)
+        browse = newBrowse()
         listFile = java.io.File(ctx.filesDir, "lista.m3u")
         extras = org.json.JSONArray(prefs.getString("extras", "[]")).let { a ->
             (0 until a.length()).map { a.getJSONObject(it) }.map { extra(it.getString("tag"), it.getString("name"), it.getString("url")) }
@@ -116,7 +125,7 @@ object Core {
         sync()
     }
 
-    private const val CATALOG = 2
+    private const val CATALOG = 3
     private fun list(links: List<String>) = M3uSource(links, listFile) { t -> scope.launch { syncText = t } }
     private fun extra(tag: String, name: String, url: String) = Extra(tag, name, url,
         M3uSource(listOf(url), java.io.File(listFile.parentFile, "lista-${tag.filter(Char::isDigit)}.m3u"), tag, name) { t -> scope.launch { syncText = t } })
@@ -175,7 +184,7 @@ object Core {
         if (x is Xtream) listFile.delete()
         api = x
         syncText = ""
-        browse = Kind.main.associateWith { Browse(it) }
+        browse = newBrowse()
         reset(Screen.Langs)
         sync(force = true, fresh = x)
     }
@@ -199,7 +208,7 @@ object Core {
         syncJob?.cancelAndJoin()
         saveExtras(extras.filter { it.tag != tag })
         withContext(Dispatchers.IO) { db.wipe(tag); java.io.File(listFile.parentFile, "lista-${tag.filter(Char::isDigit)}.m3u").delete() }
-        browse = Kind.main.associateWith { Browse(it) }
+        browse = newBrowse()
         version++
         sync()
     }
@@ -279,21 +288,63 @@ object Core {
                 }
                 if (x is Xtream) prefs.edit { putString("host", x.host) }
                 // Con una lista nueva delante, el menú conservaría el desplazamiento anterior.
-                if (only != null) browse = Kind.main.associateWith { Browse(it) }
+                if (only != null) browse = newBrowse()
                 if (todo.isNotEmpty()) version++
+                classify()
             } catch (e: java.io.IOException) { syncText = e.message ?: "Error de red" }
         }
     }
 
+    // --- Temáticas de las películas ---
+    /** La pantalla está visible; en segundo plano no se hacen consultas. */
+    @Volatile var visible = false
+    private var classifyJob: Job? = null
+
+    /**
+     * Xtream solo da el género en la ficha de cada película, así que se piden de una en una y despacio
+     * (una por segundo, nunca mientras se ve algo) para no cargar al proveedor. Lo consultado se guarda.
+     */
+    private fun classify() {
+        if (classifyJob?.isActive == true || api !is Xtream) return
+        classifyJob = scope.launch {
+            val skip = HashSet<String>(); var errors = 0; var n = 0
+            suspend fun report() {
+                val (done, total) = withContext(Dispatchers.IO) { db.movieGenreProgress() }
+                genreText = if (done < total) "Películas clasificadas: $done de $total" else ""
+                genreVersion++
+            }
+            report()
+            while (errors < 5) {
+                val batch = withContext(Dispatchers.IO) { db.moviesWithoutGenre(50 + skip.size) }.filter { it.id !in skip }
+                if (batch.isEmpty()) break
+                for (x in batch) {
+                    while (playing != null || !visible) delay(3000)
+                    val src = api as? Xtream ?: return@launch
+                    val ok = withContext(Dispatchers.IO) {
+                        try { val i = src.movie(x); if (src === api) db.saveGenres(Kind.MOVIE, x.id, i.genres); true }
+                        catch (e: java.io.IOException) { false }
+                    }
+                    if (ok) { errors = 0; if (++n % 25 == 0) report() } else { skip += x.id; if (++errors >= 5) break }
+                    delay(if (ok) 1000 else 10_000)
+                }
+            }
+            report()
+        }
+    }
+
+    fun setByGenre(kind: Kind, on: Boolean) { browse.getValue(kind).byGenre = on; prefs.edit { putBoolean("genre_$kind", on) } }
+
     fun openCat(kind: Kind, id: String) {
         val b = browse.getValue(kind)
-        if (b.cat == id && (b.items.isNotEmpty() || b.job?.isActive == true)) return
+        val genre = id.startsWith(Genre.PREFIX) // crece mientras se clasifica: se vuelve a leer
+        if (b.cat == id && (b.job?.isActive == true || b.items.isNotEmpty() && !genre)) return
+        val quiet = b.cat == id && b.items.isNotEmpty()
         if (b.cat != id) b.grid = LazyGridState()
         b.cat = id
         prefs.edit { putString("cat_$kind", id) }
         b.job?.cancel()
         b.job = scope.launch {
-            b.status = "Cargando…"
+            if (!quiet) b.status = "Cargando…"
             try {
                 b.items = withContext(Dispatchers.IO) { load(kind, id) }
                 b.status = if (b.items.isEmpty()) "Esta categoría está vacía" else ""
@@ -302,7 +353,7 @@ object Core {
     }
 
     /** Desde la base local; si aún no se ha descargado, la pide en el momento. */
-    fun load(kind: Kind, cat: String): List<Item> = db.items(kind, cat).ifEmpty {
+    fun load(kind: Kind, cat: String): List<Item> = if (cat.startsWith(Genre.PREFIX)) db.byGenre(kind, cat.removePrefix(Genre.PREFIX)) else db.items(kind, cat).ifEmpty {
         // Se relee de la base porque ahí ya no hay ids repetidos, que romperían las listas.
         of(cat)?.let { x -> if (db.cats(kind).none { it.id == cat && it.synced }) store(x, kind, cat); db.items(kind, cat) } ?: emptyList()
     }

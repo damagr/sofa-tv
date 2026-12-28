@@ -27,6 +27,9 @@ class MainActivity : ComponentActivity() {
         setContent { Root() }
     }
 
+    override fun onStart() { super.onStart(); Core.visible = true }
+    override fun onStop() { Core.visible = false; super.onStop() }
+
     override fun onDestroy() {
         getSystemService(ConnectivityManager::class.java).unregisterNetworkCallback(net)
         remote?.stop()
