@@ -103,6 +103,7 @@ object Core {
 
     fun init(ctx: Context) {
         db = Db(ctx)
+        power = ctx.getSystemService(android.os.PowerManager::class.java)
         prefs = ctx.getSharedPreferences("sofa", Context.MODE_PRIVATE)
         browse = newBrowse()
         listFile = java.io.File(ctx.filesDir, "lista.m3u")
@@ -296,13 +297,15 @@ object Core {
     }
 
     // --- Temáticas de las películas ---
-    /** La pantalla está visible; en segundo plano no se hacen consultas. */
     @Volatile var visible = false
+    private lateinit var power: android.os.PowerManager
+    /** Con la app a la vista y sin reproducir, o con el aparato en reposo; nunca mientras se usa otra app. */
+    private fun mayClassify() = if (visible) playing == null else !power.isInteractive
     private var classifyJob: Job? = null
 
     /**
      * Xtream solo da el género en la ficha de cada película, así que se piden de una en una y despacio
-     * (una por segundo, nunca mientras se ve algo) para no cargar al proveedor. Lo consultado se guarda.
+     * (con un segundo de pausa, nunca mientras se ve algo) para no cargar al proveedor. Lo consultado se guarda.
      */
     private fun classify() {
         if (classifyJob?.isActive == true || api !is Xtream) return
@@ -318,7 +321,7 @@ object Core {
                 val batch = withContext(Dispatchers.IO) { db.moviesWithoutGenre(50 + skip.size) }.filter { it.id !in skip }
                 if (batch.isEmpty()) break
                 for (x in batch) {
-                    while (playing != null || !visible) delay(3000)
+                    while (!mayClassify()) delay(3000)
                     val src = api as? Xtream ?: return@launch
                     val ok = withContext(Dispatchers.IO) {
                         try { val i = src.movie(x); if (src === api) db.saveGenres(Kind.MOVIE, x.id, i.genres); true }
