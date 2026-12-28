@@ -71,7 +71,7 @@ fun PlayerScreen(p: Playing) {
     var error by remember { mutableStateOf<String?>(null) }
     var epg by remember { mutableStateOf<List<String>>(emptyList()) }
     val current by rememberUpdatedState(p)
-    val urls = remember(item.key) { Core.api?.urls(item).orEmpty() }
+    val urls = remember(item.key) { Core.of(item)?.urls(item).orEmpty() }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
     var waits by remember(item.key) { mutableIntStateOf(0) }
     val failure = remember(item.key) { arrayOfNulls<PlaybackException>(1) }
@@ -145,7 +145,7 @@ fun PlayerScreen(p: Playing) {
         if (live) {
             withContext(Dispatchers.IO) { Core.db.saveProgress(item, 0, 0) }
             delay(600) // no pedir guía mientras se hace zapping
-            epg = withContext(Dispatchers.IO) { runCatching { Core.api?.epg(item) }.getOrNull().orEmpty() }
+            epg = withContext(Dispatchers.IO) { runCatching { Core.of(item)?.epg(item) }.getOrNull().orEmpty() }
         }
     }
     LaunchedEffect(error) { Core.playError = error }

@@ -9,7 +9,12 @@ data class M3uEntry(val kind: Kind, val group: String, val name: String, val log
     val id: String get() {
         val path = url.substringBefore('?')
         val last = path.substringAfterLast('/').substringBeforeLast('.')
-        return if (last.isNotEmpty() && last.all(Char::isDigit)) last else Integer.toHexString(path.hashCode())
+        return when {
+            last.isNotEmpty() && last.all(Char::isDigit) -> last
+            // Muchos canales comparten ruta y solo cambian los parámetros.
+            kind == Kind.LIVE -> Integer.toHexString("$group\u0000$name".hashCode())
+            else -> Integer.toHexString(path.hashCode())
+        }
     }
 }
 
@@ -48,8 +53,11 @@ object M3u {
 }
 
 /** Lista M3U: se guarda en disco (pueden ser decenas de MB) y se recorre en streaming. */
-class M3uSource(private val links: List<String>, private val file: File, private val progress: (String) -> Unit) : Source {
-    override val label get() = "Lista M3U"
+class M3uSource(
+    private val links: List<String>, private val file: File, override val tag: String = "", private val name: String = "",
+    private val progress: (String) -> Unit,
+) : Source {
+    override val label get() = name.ifEmpty { "Lista M3U" }
     private var groups: Map<Kind, Set<String>>? = null
 
     override fun check() = download()
@@ -88,20 +96,28 @@ class M3uSource(private val links: List<String>, private val file: File, private
 
     override fun categories(kind: Kind): List<Pair<String, String>> {
         val g = groups ?: Kind.main.associateWith { LinkedHashSet<String>() }.also { m -> read { m.getValue(it.kind).add(it.group) }; groups = m }
-        return g.getValue(kind).map { it to it }
+        return g.getValue(kind).map { tag + it to if (name.isEmpty()) it else "$name · $it" }
     }
 
     override fun fetch(kind: Kind, cat: String, wanted: Set<String>, add: (String, Item) -> Unit): Set<String> {
         val seen = HashSet<String>()
+        // Un canal repetido con el mismo nombre es una dirección alternativa: se guardan juntas.
+        val live = LinkedHashMap<String, Pair<String, Item>>()
         read { e ->
-            if (e.kind != kind || e.group !in wanted) return@read
-            if (kind != Kind.SERIES) { add(e.group, Item(kind, e.id, e.name, e.logo, e.url)); return@read }
+            val group = tag + e.group
+            if (e.kind != kind || group !in wanted) return@read
+            if (kind == Kind.LIVE) {
+                live.merge("$group\u0000${e.name}", group to Item(kind, tag + e.id, e.name, e.logo, e.url)) { a, n -> a.first to a.second.copy(ext = a.second.ext + "\n" + n.second.ext) }
+                return@read
+            }
+            if (kind == Kind.MOVIE) { add(group, Item(kind, tag + e.id, e.name, e.logo, e.url)); return@read }
             val p = M3u.episode(e.name) ?: listOf(e.name, "1", "1", "")
-            val sid = Integer.toHexString("${e.group}\u0000${p[0]}".hashCode())
-            if (seen.add(sid)) add(e.group, Item(Kind.SERIES, sid, p[0], e.logo))
-            add(sid, Item(Kind.EPISODE, e.id, "${p[0]} · T${p[1].toInt()} E${p[2].toInt()}" + if (p[3].isEmpty()) "" else " · ${p[3].trimStart('-', ' ')}", e.logo, e.url, sid))
+            val sid = tag + Integer.toHexString("${e.group}\u0000${p[0]}".hashCode())
+            if (seen.add(sid)) add(group, Item(Kind.SERIES, sid, p[0], e.logo))
+            add(sid, Item(Kind.EPISODE, tag + e.id, "${p[0]} · T${p[1].toInt()} E${p[2].toInt()}" + if (p[3].isEmpty()) "" else " · ${p[3].trimStart('-', ' ')}", e.logo, e.url, sid))
         }
-        return wanted
+        live.values.forEach { (g, x) -> add(g, x) }
+        return wanted.filter { Tag.of(it) == tag }.toSet()
     }
 
     override fun series(s: Item): SeriesInfo {
@@ -114,5 +130,5 @@ class M3uSource(private val links: List<String>, private val file: File, private
     override fun plot(movie: Item) = ""
     override fun epg(ch: Item) = emptyList<String>()
     /** Favoritos e historial guardan la URL de entonces: se prefiere la de la última lista. */
-    override fun urls(x: Item) = listOf(Core.db.fresh(x)?.ext ?: x.ext).filter { it.startsWith("http") }
+    override fun urls(x: Item) = (Core.db.fresh(x)?.ext ?: x.ext).split("\n").filter { it.startsWith("http") }
 }

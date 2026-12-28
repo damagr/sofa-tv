@@ -1,6 +1,7 @@
 # Sofá TV
 
 Reproductor IPTV (Xtream Codes o lista M3U) para Fire TV y Android TV, manejable desde el móvil con un QR.
+Admite una cuenta principal y varias listas M3U añadidas.
 
     ./gradlew testDebugUnitTest assembleRelease    # APK en app/build/outputs/apk/release/
     adb connect IP_DEL_FIRE_STICK:5555 && adb install -r app/build/outputs/apk/release/app-release.apk

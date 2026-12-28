@@ -189,7 +189,7 @@ private fun LoginScreen() {
 private fun LangsScreen() {
     val v = Core.version
     val counts by produceState(emptyMap<Kind, Map<String, Int>>(), v) {
-        value = withContext(Dispatchers.IO) { Kind.main.associateWith { k -> Core.db.cats(k).groupingBy { it.lang }.eachCount() } }
+        value = withContext(Dispatchers.IO) { Kind.main.associateWith(Core::langCounts) }
     }
     val sel = remember { Kind.main.associateWith { mutableStateListOf<String>().apply { addAll(Core.langs(it) ?: Core.defaultLangs) } } }
     // Si se eligen desde el móvil con esta pantalla abierta, se reflejan aquí.
@@ -259,6 +259,7 @@ private fun Card(x: Item, list: List<Item>, prefix: String, modifier: Modifier =
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9 else 2f / 3).background(Color(0xFF11151B)), Alignment.Center) {
                 Text(x.name.take(1), color = Color(0xFF39424F), fontSize = 34.sp)
+                Core.listName(x.id)?.let { Text(it, Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC3A3020)).padding(horizontal = 5.dp), Accent, fontSize = 10.sp) }
                 if (x.img.startsWith("http")) AsyncImage(x.img, null, Modifier.fillMaxSize().padding(if (x.kind == Kind.LIVE) 10.dp else 0.dp),
                     contentScale = if (x.kind == Kind.LIVE) ContentScale.Fit else ContentScale.Crop)
             }
@@ -390,9 +391,14 @@ private fun SettingsTab() {
     Column(Modifier.padding(horizontal = 48.dp, vertical = 10.dp).width(520.dp), Arrangement.spacedBy(10.dp)) {
         Btn("Idiomas de TV, películas y series", Modifier.fillMaxWidth(), fkey = "set:langs") { Core.open(Screen.Langs) }
         Btn("Actualizar el catálogo ahora", Modifier.fillMaxWidth()) { Core.sync(true) }
+        val scope = rememberCoroutineScope()
+        if (Core.extras.none { it.url == Core.TDT }) Btn("Añadir la TDT en abierto", Modifier.fillMaxWidth()) {
+            Core.message = "Añadiendo la TDT…"
+            scope.launch { Core.message = try { Core.addList("TDT", Core.TDT); "TDT añadida: está en la sección TV" } catch (e: java.io.IOException) { e.message } }
+        }
         Btn("Cambiar de cuenta", Modifier.fillMaxWidth(), fkey = "set:login") { Core.open(Screen.Login) }
         Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
-        Core.api?.let { Text("Origen: ${it.label}", color = Muted, fontSize = 14.sp) }
+        Core.api?.let { Text("Origen: ${(listOf(it.label) + Core.extras.map { e -> e.name }).joinToString()}", color = Muted, fontSize = 14.sp) }
     }
 }
 
@@ -405,8 +411,8 @@ private fun DetailScreen(x: Item) {
     val fav = remember(v) { Core.db.favs(x.kind).any { it.id == x.id } }
     LaunchedEffect(Unit) {
         try {
-            if (x.kind == Kind.MOVIE) plot = withContext(Dispatchers.IO) { Core.api?.plot(x).orEmpty() }
-            else if (info == null) { status = "Cargando episodios…"; info = withContext(Dispatchers.IO) { Core.api?.series(x) }; cache = info?.let { x.key to it }; status = "" }
+            if (x.kind == Kind.MOVIE) plot = withContext(Dispatchers.IO) { Core.of(x)?.plot(x).orEmpty() }
+            else if (info == null) { status = "Cargando episodios…"; info = withContext(Dispatchers.IO) { Core.of(x)?.series(x) }; cache = info?.let { x.key to it }; status = "" }
         } catch (e: java.io.IOException) { if (x.kind == Kind.SERIES) status = e.message.orEmpty() }
     }
     val all = info?.seasons.orEmpty().flatMap { it.episodes }

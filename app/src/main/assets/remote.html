@@ -49,6 +49,10 @@ label.c{display:flex;gap:10px;align-items:center;padding:9px 0}label.c input{wid
   <textarea id="acc" rows="6" aria-label="Datos de la cuenta" placeholder="Username: …&#10;Password: …&#10;HOST 1 : http://…"></textarea>
   <select id="mode" aria-label="Forma de conexión"><option value="auto">Automático (recomendado)</option><option value="xtream">Usar los servidores (HOST)</option><option value="m3u">Usar el enlace M3U (LINK)</option></select>
   <div class="row"><button id="login">Conectar la tele</button></div>
+  <h3>Otras listas</h3><p class="m">Se suman a tu cuenta, sin sustituirla.</p><div id="lists"></div>
+  <div class="row"><button id="tdt">Añadir la TDT en abierto</button></div>
+  <input id="ln" placeholder="Nombre de la lista" maxlength="20" autocomplete="off" aria-label="Nombre de la lista"><div class="row"><input id="lu" type="url" placeholder="Enlace M3U" autocomplete="off" aria-label="Enlace M3U"></div>
+  <div class="row"><button id="addl">Añadir lista</button></div>
   <h3>Catálogo</h3><p class="m" id="cat-st"></p><div class="row"><button id="resync">Actualizar ahora</button></div>
   <h3>Idiomas</h3><div class="row" id="lk"></div><div id="langs"></div>
   <div class="row"><button id="savel">Guardar idiomas</button></div>
@@ -95,20 +99,24 @@ function show(l,cat,from=0){
   for(const x of l.slice(from,from+100)){
     const img=el('img',{alt:'',loading:'lazy'}); if(/^https?:/.test(x.img))img.src=x.img; img.onerror=()=>img.removeAttribute('src');
     const b=x.kind==='SERIES'?el('button',{textContent:'Episodios',onclick:run(()=>series(x))}):el('button',{textContent:'▶ Tele',onclick:run(async()=>{await api('play',{kind:x.kind,id:x.id,cat});poll()})});
-    $('list').append(el('div',{className:'it'},img,el('span',{textContent:x.name}),el('button',{textContent:'★',ariaLabel:'Favorito',onclick:run(async()=>{await api('fav',{kind:x.kind,id:x.id});msg('Favorito cambiado')})}),b))}
+    $('list').append(el('div',{className:'it'},img,el('span',{textContent:x.name},...(x.src?[' ',el('small',{textContent:x.src})]:[])),el('button',{textContent:'★',ariaLabel:'Favorito',onclick:run(async()=>{await api('fav',{kind:x.kind,id:x.id});msg('Favorito cambiado')})}),b))}
   if(l.length>from+100){const more=el('button',{textContent:'Mostrar más',onclick:()=>{more.remove();show(l,cat,from+100)}});$('list').append(more)}}
 async function series(x){$('list').textContent='Cargando episodios…';const s=await api('series?'+qs({id:x.id}));
   $('list').replaceChildren(el('button',{textContent:'← Volver',onclick:()=>$('q').value?$('q').oninput():items()}),el('h3',{textContent:x.name}),
     ...s.map((t,i)=>el('details',{open:i===0},el('summary',{textContent:t.name}),...t.episodes.map(e=>el('div',{className:'it'},el('span',{textContent:e.name.replace(x.name+' · ','')}),el('button',{textContent:'▶ Tele',onclick:run(()=>api('play',{kind:'EPISODE',id:e.id,series:x.id}))}))))))}
 
 let L={},lk='LIVE',C=[];
-const conf=run(async()=>{L=await api('langs');drawL();await loadC()});
+const conf=run(async()=>{await loadLists();L=await api('langs');drawL();await loadC()});
 function drawL(){chips($('lk'),lk,k=>{lk=k;drawL();run(loadC)()});
   $('langs').replaceChildren(...L[lk].map(l=>{const i=el('input',{type:'checkbox',checked:l.on,onchange:()=>l.on=i.checked});return el('label',{className:'c'},i,`${l.name} `,el('small',{textContent:l.count}))}))}
 $('savel').onclick=run(async()=>{await api('langs',Object.fromEntries(Object.keys(K).map(k=>[k,L[k].filter(l=>l.on).map(l=>l.code)])));msg('Guardado. La tele está actualizando el catálogo.');await loadC()});
 async function loadC(){const k=lk,c=await api('cats?'+qs({kind:k,all:1}));if(k===lk){C=c;drawC()}}
 function drawC(){const k=lk,f=$('cf').value.toLowerCase();$('cats').replaceChildren(...C.filter(c=>c.name.toLowerCase().includes(f)).slice(0,300).map(c=>{const i=el('input',{type:'checkbox',checked:c.on,onchange:run(async()=>{c.on=i.checked;await api('cat',{kind:k,id:c.id,on:i.checked})})});return el('label',{className:'c'},i,c.name+' ',el('small',{textContent:c.lang}))}))}
 $('cf').oninput=drawC;
+async function loadLists(){const l=await api('lists');$('tdt').hidden=l.some(x=>x.tdt);
+  $('lists').replaceChildren(...l.map(x=>el('div',{className:'it'},el('span',{textContent:x.name}),el('button',{textContent:'Quitar',onclick:run(async e=>{const b=e.target;if(b.textContent==='Quitar'){b.textContent='¿Seguro?';return setTimeout(()=>b.textContent='Quitar',3000)}await api('unlist',{tag:x.tag});await conf()})}))))}
+const addList=run(async(name,url)=>{msg('Añadiendo…');await api('list',{name,url});$('ln').value=$('lu').value='';msg('Lista añadida');setTimeout(conf,2500)});
+$('tdt').onclick=()=>addList('TDT','https://www.tdtchannels.com/lists/tv.m3u8');$('addl').onclick=()=>addList($('ln').value,$('lu').value);
 $('resync').onclick=run(async()=>{await api('sync',{});poll()});
 $('login').onclick=run(async()=>{msg('Conectando…');await api('login',{text:$('acc').value,mode:$('mode').value});$('acc').value='';msg('Conectado. Ahora elige los idiomas.');for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1000));await conf();if(Object.values(L).some(x=>x.length))break}});
 

@@ -53,6 +53,12 @@ class LangTest {
         assertEquals(listOf("Mi Serie", "02", "03", ""), M3u.episode(l[2].name))
     }
 
+    @Test fun tags() {
+        assertEquals("@12:", Tag.of("@12:TDT")); assertEquals("", Tag.of("4130")); assertEquals("", Tag.of("[ES] @1:x"))
+        val a = M3uEntry(Kind.LIVE, "G", "Uno", "", "http://h/playlist.m3u8?id=1"); val b = M3uEntry(Kind.LIVE, "G", "Dos", "", "http://h/playlist.m3u8?id=2")
+        assert(a.id != b.id)
+    }
+
     @Test fun mostInformativeError() {
         val dns = java.io.IOException(java.net.UnknownHostException("x")); val slow = java.net.SocketTimeoutException("timeout")
         assertEquals(slow, NetError.worst(NetError.worst(null, slow), dns))

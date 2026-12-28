@@ -36,6 +36,9 @@ enum class Tab(val label: String, val kind: Kind? = null) {
 /** Reproducción en curso: una lista (canales o episodios) y la posición en ella. */
 data class Playing(val list: List<Item>, val index: Int) { val item get() = list[index] }
 
+/** Lista M3U añadida a la cuenta principal. */
+data class Extra(val tag: String, val name: String, val url: String, val source: Source)
+
 data class NowPlaying(val item: Item, val pos: Long, val dur: Long, val paused: Boolean)
 
 /** Estado de cada sección; vive fuera de la pantalla para volver justo donde se estaba. */
@@ -60,6 +63,13 @@ object Core {
 
     @Volatile var api: Source? = null
     private lateinit var listFile: java.io.File
+    @Volatile var extras: List<Extra> = emptyList()
+        private set
+    private val sources get() = extras.map { it.source } + listOfNotNull(api)
+    /** La fuente de la que salió un título o categoría. */
+    fun of(id: String): Source? { val t = Tag.of(id); return if (t.isEmpty()) api else extras.firstOrNull { it.tag == t }?.source }
+    fun of(x: Item) = of(x.id)
+    fun listName(id: String) = Tag.of(id).let { t -> if (t.isEmpty()) null else extras.firstOrNull { it.tag == t }?.name }
     val stack = mutableStateListOf<Screen>()
     var playing by mutableStateOf<Playing?>(null)
     @Volatile var now: NowPlaying? = null
@@ -87,6 +97,9 @@ object Core {
         db = Db(ctx)
         prefs = ctx.getSharedPreferences("sofa", Context.MODE_PRIVATE)
         listFile = java.io.File(ctx.filesDir, "lista.m3u")
+        extras = org.json.JSONArray(prefs.getString("extras", "[]")).let { a ->
+            (0 until a.length()).map { a.getJSONObject(it) }.map { extra(it.getString("tag"), it.getString("name"), it.getString("url")) }
+        }
         val user = prefs.getString("user", null)
         val m3u = prefs.getString("m3u", null)
         api = when {
@@ -105,6 +118,8 @@ object Core {
 
     private const val CATALOG = 2
     private fun list(links: List<String>) = M3uSource(links, listFile) { t -> scope.launch { syncText = t } }
+    private fun extra(tag: String, name: String, url: String) = Extra(tag, name, url,
+        M3uSource(listOf(url), java.io.File(listFile.parentFile, "lista-${tag.filter(Char::isDigit)}.m3u"), tag, name) { t -> scope.launch { syncText = t } })
 
     // --- Navegación ---
     fun open(s: Screen) { focusStack += focused; stack += s }
@@ -151,7 +166,7 @@ object Core {
         }
         val id = if (x is Xtream) a.user else "m3u:" + a.m3u.first()
         val old = prefs.getString("m3u", null)?.let { "m3u:" + it.substringBefore("\n") } ?: prefs.getString("user", null)
-        if (old != null && old != id) withContext(Dispatchers.IO) { db.wipe() }
+        if (old != null && old != id) withContext(Dispatchers.IO) { db.wipe("") }
         prefs.edit {
             if (x is Xtream) {
                 putString("hosts", a.hosts.joinToString("\n")); putString("host", x.host); putString("user", a.user); putString("pass", a.pass); remove("m3u")
@@ -162,13 +177,44 @@ object Core {
         syncText = ""
         browse = Kind.main.associateWith { Browse(it) }
         reset(Screen.Langs)
-        sync(force = true, skipDownload = true)
+        sync(force = true, fresh = x)
+    }
+
+    // --- Listas añadidas ---
+    const val TDT = "https://www.tdtchannels.com/lists/tv.m3u8"
+
+    suspend fun addList(name: String, url: String) {
+        if (api == null) throw java.io.IOException("Primero conecta tu cuenta")
+        if (extras.any { it.url == url }) throw java.io.IOException("Esa lista ya está añadida")
+        val n = prefs.getInt("listSeq", 0) + 1
+        val x = extra("@$n:", name.ifBlank { "Lista $n" }.take(20), url)
+        try { withContext(Dispatchers.IO) { x.source.check() } } finally { syncText = "" }
+        prefs.edit { putInt("listSeq", n) }
+        saveExtras(extras + x)
+        sync(only = x.source, fresh = x.source)
+    }
+
+    suspend fun removeList(tag: String) {
+        if (extras.none { it.tag == tag }) return
+        syncJob?.cancelAndJoin()
+        saveExtras(extras.filter { it.tag != tag })
+        withContext(Dispatchers.IO) { db.wipe(tag); java.io.File(listFile.parentFile, "lista-${tag.filter(Char::isDigit)}.m3u").delete() }
+        browse = Kind.main.associateWith { Browse(it) }
+        version++
+        sync()
+    }
+
+    private fun saveExtras(l: List<Extra>) {
+        extras = l
+        prefs.edit { putString("extras", org.json.JSONArray(l.map { org.json.JSONObject().put("tag", it.tag).put("name", it.name).put("url", it.url) }).toString()) }
     }
 
     // --- Idiomas ---
     val defaultLangs = setOf("es")
+    /** Categorías por idioma de la cuenta principal; las listas añadidas se ven enteras. */
+    fun langCounts(kind: Kind) = db.cats(kind).filter { Tag.of(it.id).isEmpty() }.groupingBy { it.lang }.eachCount()
     fun langs(kind: Kind): Set<String>? = prefs.getStringSet("langs_$kind", null)?.toSet()
-    fun wanted(c: Cat, chosen: Set<String>? = langs(c.kind)) = c.manual ?: (chosen != null && c.lang in chosen)
+    fun wanted(c: Cat, chosen: Set<String>? = langs(c.kind)) = c.manual ?: (Tag.of(c.id).isNotEmpty() || chosen != null && c.lang in chosen)
     fun cats(kind: Kind): List<Cat> { val l = langs(kind); return db.cats(kind).filter { wanted(it, l) } }
 
     fun setLangs(sel: Map<Kind, Set<String>>) {
@@ -183,41 +229,57 @@ object Core {
     private var syncJob: Job? = null
 
     /** Descarga categorías (una vez al día o si [force]) y el contenido de las elegidas. */
-    fun sync(force: Boolean = false, skipDownload: Boolean = false) {
+    /** [only] limita la actualización a una lista; [fresh] acaba de descargarse. */
+    fun sync(force: Boolean = false, only: Source? = null, fresh: Source? = null) {
         val x = api ?: return
         val prev = syncJob
         syncJob = scope.launch {
             prev?.cancelAndJoin()
             try {
                 val old = System.currentTimeMillis() - prefs.getLong("synced", 0) > 24 * 3600_000L
-                val refresh = force || old || withContext(Dispatchers.IO) { Kind.main.all { db.cats(it).isEmpty() } }
-                if (refresh) {
+                val all = force || old || withContext(Dispatchers.IO) { Kind.main.all { db.cats(it).isEmpty() } }
+                val refresh = if (all) sources else listOfNotNull(only)
+                val broken = ArrayList<Source>()
+                if (refresh.isNotEmpty()) {
                     syncText = "Descargando categorías…"
                     withContext(Dispatchers.IO) {
-                        if (!skipDownload) x.refresh()
-                        // Primero se pide todo: si falla, se conserva lo que había.
-                        Kind.main.map { it to x.categories(it) }.forEach { (k, l) -> db.saveCats(k, l) }
+                        refresh.forEach { s ->
+                            try {
+                                if (s !== fresh) s.refresh()
+                                // Primero se pide todo: si falla, se conserva lo que había.
+                                Kind.main.map { it to s.categories(it) }.forEach { (k, l) -> db.saveCats(k, s.tag, l) }
+                            } catch (e: java.io.IOException) {
+                                if (sources.size == 1) throw e
+                                broken += s // una lista caída no impide actualizar las demás
+                            }
+                        }
                     }
                     version++
                 }
                 if (langs(Kind.LIVE) == null) { syncText = ""; return@launch }
                 val todo = withContext(Dispatchers.IO) {
                     Kind.main.flatMap { k -> cats(k).also { l -> db.purge(k, l.map { it.id }.toSet()) } }
-                }.filter { refresh || !it.synced }
-                var failed = 0
+                }.filter { c -> !c.synced || refresh.any { it.tag == Tag.of(c.id) && it !in broken } }
+                var failed = 0; var mainFailed = x in broken
                 val done = HashSet<Pair<Kind, String>>()
                 todo.forEachIndexed { i, c ->
                     if (c.kind to c.id in done) return@forEachIndexed
                     syncText = "Actualizando ${c.kind.label.lowercase()}: ${i + 1} de ${todo.size}"
                     withContext(Dispatchers.IO) {
-                        try { store(x, c.kind, c.id).forEach { done += c.kind to it } }
-                        catch (e: Exception) { ensureActive(); failed++ }
+                        try { store(of(c.id) ?: return@withContext, c.kind, c.id).forEach { done += c.kind to it } }
+                        catch (e: Exception) { ensureActive(); failed++; if (Tag.of(c.id).isEmpty()) mainFailed = true }
                     }
                     version++ // lo ya descargado aparece sin esperar al resto
                 }
-                if (refresh && failed == 0) prefs.edit { putLong("synced", System.currentTimeMillis()) }
-                syncText = if (failed > 0) "$failed categorías sin actualizar" else ""
+                if (all && !mainFailed) prefs.edit { putLong("synced", System.currentTimeMillis()) }
+                syncText = when {
+                    broken.isNotEmpty() -> "Sin actualizar: " + broken.joinToString { it.label }
+                    failed > 0 -> "$failed categorías sin actualizar"
+                    else -> ""
+                }
                 if (x is Xtream) prefs.edit { putString("host", x.host) }
+                // Con una lista nueva delante, el menú conservaría el desplazamiento anterior.
+                if (only != null) browse = Kind.main.associateWith { Browse(it) }
                 if (todo.isNotEmpty()) version++
             } catch (e: java.io.IOException) { syncText = e.message ?: "Error de red" }
         }
@@ -242,7 +304,7 @@ object Core {
     /** Desde la base local; si aún no se ha descargado, la pide en el momento. */
     fun load(kind: Kind, cat: String): List<Item> = db.items(kind, cat).ifEmpty {
         // Se relee de la base porque ahí ya no hay ids repetidos, que romperían las listas.
-        api?.let { x -> if (db.cats(kind).none { it.id == cat && it.synced }) store(x, kind, cat); db.items(kind, cat) } ?: emptyList()
+        of(cat)?.let { x -> if (db.cats(kind).none { it.id == cat && it.synced }) store(x, kind, cat); db.items(kind, cat) } ?: emptyList()
     }
 
     /** De una en una: hay proveedores que solo admiten una conexión y listas de decenas de MB. */

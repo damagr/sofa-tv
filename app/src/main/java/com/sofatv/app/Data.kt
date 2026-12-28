@@ -66,12 +66,14 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
     }
 
     /** Sustituye las categorías pero respeta las correcciones manuales. */
-    fun saveCats(kind: Kind, list: List<Pair<String, String>>) = tx {
+    fun saveCats(kind: Kind, tag: String, list: List<Pair<String, String>>) = tx {
         val old = cats(kind).associateBy { it.id }
-        delete("cat", "kind=?", arrayOf(kind.name))
+        delete("cat", "kind=? AND ${Tag.sql("id", tag)}", arrayOf(kind.name))
+        // Las listas añadidas van delante de la cuenta principal.
+        val first = if (tag.isEmpty()) 0 else -1_000_000 + tag.filter(Char::isDigit).toInt() * 10_000
         list.forEachIndexed { i, (id, name) ->
             insertWithOnConflict("cat", null, ContentValues().apply {
-                put("kind", kind.name); put("id", id); put("name", name); put("lang", Lang.guess(name)); put("ord", i)
+                put("kind", kind.name); put("id", id); put("name", name); put("lang", Lang.guess(name)); put("ord", first + i)
                 old[id]?.manual?.let { put("manual", if (it) 1 else 0) }
                 put("synced", if (old[id]?.synced == true) 1 else 0)
             }, SQLiteDatabase.CONFLICT_REPLACE)
@@ -81,7 +83,7 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
     fun setManual(kind: Kind, id: String, on: Boolean) =
         writableDatabase.execSQL("UPDATE cat SET manual=? WHERE kind=? AND id=?", arrayOf<Any>(if (on) 1 else 0, kind.name, id))
 
-    fun clearManual(kind: Kind) = writableDatabase.execSQL("UPDATE cat SET manual=NULL WHERE kind=?", arrayOf(kind.name))
+    fun clearManual(kind: Kind) = writableDatabase.execSQL("UPDATE cat SET manual=NULL WHERE kind=? AND ${Tag.sql("id", "")}", arrayOf(kind.name))
 
     /**
      * Descarga con [Source.fetch] y guarda por lotes: catálogos de cientos de miles de títulos no caben
@@ -165,8 +167,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
         Progress(item(it), it.getLong(6), it.getLong(7))
     }
 
-    /** Al cambiar de cuenta los ids dejan de valer. */
-    fun wipe() = tx { listOf("cat", "item", "fav", "hist").forEach { delete(it, null, null) } }
+    /** Al cambiar de cuenta (o quitar una lista) sus ids dejan de valer. */
+    fun wipe(tag: String) = tx {
+        listOf("cat" to "id", "item" to "cat", "fav" to "id", "hist" to "id").forEach { (t, col) -> delete(t, Tag.sql(col, tag), null) }
+    }
 }
 
 /** De los fallos de varios servidores, el que más dice: un nombre que no existe solo cuenta si no hay otra cosa. */
@@ -183,8 +187,20 @@ object NetError {
 
 class AuthException : IOException("Usuario o contraseña incorrectos, o cuenta caducada")
 
+/**
+ * Los ids de las listas añadidas llevan delante "@1:", "@2:"…; los de la cuenta principal van tal cual.
+ * Así conviven en las mismas tablas sin pisarse.
+ */
+object Tag {
+    private val re = Regex("^@\\d+:")
+    fun of(id: String) = re.find(id)?.value.orEmpty()
+    /** Condición SQL para las filas de una lista (o de la cuenta principal si está vacía). */
+    fun sql(col: String, tag: String) = if (tag.isEmpty()) "$col NOT GLOB '@[0-9]*:*'" else "$col GLOB '$tag*'"
+}
+
 /** De dónde sale el catálogo: un servidor Xtream o una lista M3U. */
 interface Source {
+    val tag: String get() = ""
     val label: String
     fun check()
     /** Vuelve a bajar lo que se guarde en local, si procede. */

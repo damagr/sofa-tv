@@ -42,7 +42,7 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
     private fun kind(v: String?) = Kind.entries.firstOrNull { it.name == v } ?: throw IllegalArgumentException("Tipo no válido")
 
     private fun out(l: List<Item>): JSONArray = JSONArray().also { a ->
-        l.forEach { a.put(JSONObject().put("kind", it.kind.name).put("id", it.id).put("name", it.name).put("img", it.img)) }
+        l.forEach { a.put(JSONObject().put("kind", it.kind.name).put("id", it.id).put("name", it.name).put("img", it.img).put("src", Core.listName(it.id) ?: "")) }
     }
 
     private fun handle(path: String, post: Boolean, q: Map<String, String>, b: JSONObject): Any {
@@ -56,6 +56,11 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
                     val a = Paste.parse(b.getString("text")) ?: throw IllegalArgumentException("No encuentro usuario, contraseña y servidor en el texto")
                     ui { Core.login(a, b.optString("mode", "auto")) }
                 }
+                "list" -> {
+                    val u = Paste.urls(b.getString("url")).firstOrNull() ?: throw IllegalArgumentException("Pega un enlace que empiece por http")
+                    ui { Core.addList(b.optString("name").trim(), u) }
+                }
+                "unlist" -> ui { Core.removeList(b.getString("tag")) }
                 "sync" -> ui { Core.sync(force = true) }
                 "play" -> play(b)
                 "fav" -> { val x = find(kind(b.getString("kind")), b.getString("id")); ui { Core.fav(x) } }
@@ -83,10 +88,11 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
             "search" -> JSONArray().also { a -> val only = q["kind"]?.let(::kind)
                 (if (only != null) listOf(only) else Kind.main).forEach { k -> val r = out(Core.db.search(k, q["q"].orEmpty(), if (only != null) 200 else 40)); for (i in 0 until r.length()) a.put(r[i]) } }
             "series" -> JSONArray().also { a ->
-                Core.api?.series(find(Kind.SERIES, q["id"].orEmpty()))?.seasons?.forEach { a.put(JSONObject().put("name", it.name).put("episodes", out(it.episodes))) }
+                find(Kind.SERIES, q["id"].orEmpty()).let { s -> Core.of(s)?.series(s) }?.seasons?.forEach { a.put(JSONObject().put("name", it.name).put("episodes", out(it.episodes))) }
             }
+            "lists" -> JSONArray().also { a -> Core.extras.forEach { a.put(JSONObject().put("tag", it.tag).put("name", it.name).put("tdt", it.url == Core.TDT)) } }
             "langs" -> JSONObject().also { o -> Kind.main.forEach { k ->
-                val n = Core.db.cats(k).groupingBy { it.lang }.eachCount(); val sel = Core.langs(k) ?: Core.defaultLangs
+                val n = Core.langCounts(k); val sel = Core.langs(k) ?: Core.defaultLangs
                 o.put(k.name, JSONArray().also { a -> Lang.names.forEach { (c, name) -> n[c]?.let { cnt ->
                     a.put(JSONObject().put("code", c).put("name", name).put("count", cnt).put("on", c in sel)) } } })
             } }
@@ -100,7 +106,7 @@ class Remote(private val ctx: Context, port: Int, private val key: (String) -> U
         val k = kind(b.getString("kind")); val id = b.getString("id")
         if (k == Kind.EPISODE) {
             val s = find(Kind.SERIES, b.getString("series"))
-            val all = Core.api?.series(s)?.seasons.orEmpty().flatMap { it.episodes }
+            val all = Core.of(s)?.series(s)?.seasons.orEmpty().flatMap { it.episodes }
             val e = all.firstOrNull { it.id == id } ?: throw IllegalArgumentException("Ese episodio ya no está")
             ui { Core.play(all, e) }
             return
