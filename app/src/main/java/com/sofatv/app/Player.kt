@@ -46,6 +46,7 @@ private object FastFail : DefaultLoadErrorHandlingPolicy() {
         else super.getRetryDelayMsFor(info)
 }
 
+private val NETWORK = setOf(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT)
 private val REFUSED = setOf(401, 403, 406, 429)
 private enum class Panel { NONE, LIST, TRACKS }
 private data class Choice(val label: String, val selected: Boolean, val apply: () -> Unit)
@@ -73,18 +74,28 @@ fun PlayerScreen(p: Playing) {
     val urls = remember(item.key) { Core.api?.urls(item).orEmpty() }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
     var waits by remember(item.key) { mutableIntStateOf(0) }
+    val failure = remember(item.key) { arrayOfNulls<PlaybackException>(1) }
     /** Devuelve null si va a reintentar, o el mensaje definitivo. */
     val latestRetry = rememberUpdatedState<(PlaybackException) -> String?> { e ->
         val http = generateSequence(e as Throwable?) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+        val worst = NetError.worst(failure[0], e) as PlaybackException?
+        failure[0] = worst
         when {
             // Al cambiar de canal el proveedor tarda en liberar la conexión anterior: un reintento con pausa.
             http in REFUSED && waits == 0 -> { waits = 1; null }
             http in REFUSED -> "El proveedor rechaza la conexión ($http). Suele pasar si la cuenta ya se usa en otro dispositivo o app."
             attempt < urls.lastIndex -> { attempt++; null }
-            http != null -> "El proveedor respondió con el error $http"
-            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "El servidor de vídeo del proveedor no responde"
-            e.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "No se puede conectar con el servidor de vídeo del proveedor"
-            else -> "No se puede reproducir (${e.errorCodeName})"
+            else -> {
+                // Manda el fallo más informativo de todos los servidores probados, no el del último.
+                val c = generateSequence(worst as Throwable?) { it.cause }
+                val code = c.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+                when {
+                    code != null -> "El servidor de vídeo respondió con el error $code"
+                    c.any { it is java.io.IOException && it !is HttpDataSource.HttpDataSourceException } || worst?.errorCode in NETWORK ->
+                        "No se puede reproducir: " + NetError.text(worst!!)
+                    else -> "No se puede reproducir este formato (${worst?.errorCodeName})"
+                }
+            }
         }
     }
 

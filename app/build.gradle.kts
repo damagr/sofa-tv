@@ -7,11 +7,11 @@ android {
     namespace = "com.sofatv.app"
     compileSdk = 37
     defaultConfig {
-        applicationId = "com.sofatv.app"
+        applicationId = "com.sofatv.app" + (findProperty("suffix") ?: "") // -Psuffix=.prueba instala una copia aparte
         minSdk = 25 // Fire OS 6
         targetSdk = 36
-        versionCode = 2
-        versionName = "0.2"
+        versionCode = 3
+        versionName = "0.3"
     }
     buildTypes {
         release {

@@ -52,4 +52,12 @@ class LangTest {
         assertEquals("[ES] TDT", l[0].group)
         assertEquals(listOf("Mi Serie", "02", "03", ""), M3u.episode(l[2].name))
     }
+
+    @Test fun mostInformativeError() {
+        val dns = java.io.IOException(java.net.UnknownHostException("x")); val slow = java.net.SocketTimeoutException("timeout")
+        assertEquals(slow, NetError.worst(NetError.worst(null, slow), dns))
+        assertEquals(slow, NetError.worst(dns, slow))
+        assertEquals("el servidor no responde", NetError.text(slow))
+        assert(NetError.text(dns).startsWith("tu red no encuentra"))
+    }
 }

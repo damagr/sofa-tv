@@ -169,6 +169,18 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 1) {
     fun wipe() = tx { listOf("cat", "item", "fav", "hist").forEach { delete(it, null, null) } }
 }
 
+/** De los fallos de varios servidores, el que más dice: un nombre que no existe solo cuenta si no hay otra cosa. */
+object NetError {
+    fun isDns(e: Throwable) = generateSequence(e) { it.cause }.any { it is java.net.UnknownHostException }
+    fun worst(a: Exception?, b: Exception): Exception = if (a == null || (isDns(a) && !isDns(b))) b else a
+    fun text(e: Throwable): String = when {
+        isDns(e) -> "tu red no encuentra el servidor; revisa el DNS, la VPN o si la dirección sigue existiendo"
+        generateSequence(e) { it.cause }.any { it is java.net.SocketTimeoutException } -> "el servidor no responde"
+        generateSequence(e) { it.cause }.any { it is java.net.ConnectException } -> "el servidor no acepta la conexión"
+        else -> e.message ?: e.javaClass.simpleName
+    }
+}
+
 class AuthException : IOException("Usuario o contraseña incorrectos, o cuenta caducada")
 
 /** De dónde sale el catálogo: un servidor Xtream o una lista M3U. */
@@ -194,7 +206,7 @@ class Xtream(val account: Account, first: String?) : Source {
     val hosts get() = listOf(host) + account.hosts.filter { it != host }
 
     private fun <T> call(action: String?, vararg params: Pair<String, String>, read: (Reader) -> T): T {
-        var last: Exception = IOException("Sin servidores")
+        var last: Exception? = null
         for (h in hosts) {
             try {
                 val url = "$h/player_api.php".toHttpUrl().newBuilder()
@@ -206,9 +218,9 @@ class Xtream(val account: Account, first: String?) : Source {
                 }
             } catch (e: AuthException) {
                 throw e
-            } catch (e: Exception) { last = e } // host caído o respuesta que no es JSON: probamos el siguiente
+            } catch (e: Exception) { last = NetError.worst(last, e) } // host caído o respuesta que no es JSON: probamos el siguiente
         }
-        throw IOException("Ningún servidor responde (${last.message ?: last.javaClass.simpleName})")
+        throw IOException("No se puede conectar: ${NetError.text(last ?: IOException("no hay servidores"))}")
     }
 
     override fun check() = call(null) { r ->

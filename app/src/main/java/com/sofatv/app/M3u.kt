@@ -57,7 +57,7 @@ class M3uSource(private val links: List<String>, private val file: File, private
 
     private fun download() {
         val tmp = File(file.path + ".tmp")
-        var last = "sin enlaces"
+        var last: Exception? = null
         for (u in links) try {
             Xtream.http.newCall(Request.Builder().url(u).build()).execute().use { r ->
                 if (!r.isSuccessful) throw IOException("el servidor respondió ${r.code}")
@@ -75,10 +75,10 @@ class M3uSource(private val links: List<String>, private val file: File, private
             if (!tmp.renameTo(file)) throw IOException("no se puede guardar la lista")
             groups = null
             return
-        } catch (e: IOException) { last = e.message ?: e.javaClass.simpleName
-        } catch (e: IllegalArgumentException) { last = "enlace no válido" }
+        } catch (e: IOException) { last = NetError.worst(last, e)
+        } catch (e: IllegalArgumentException) { last = NetError.worst(last, IOException("enlace no válido", e)) }
         tmp.delete()
-        throw IOException("Ningún enlace M3U funciona ($last)")
+        throw IOException("Ningún enlace M3U funciona: ${NetError.text(last ?: IOException("no hay enlaces"))}")
     }
 
     private fun read(each: (M3uEntry) -> Unit) {
