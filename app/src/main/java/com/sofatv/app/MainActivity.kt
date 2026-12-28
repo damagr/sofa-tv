@@ -1,12 +1,16 @@
 package com.sofatv.app
 
 import android.app.Application
+import android.content.pm.ActivityInfo
 import android.net.ConnectivityManager
 import android.net.Network
 import android.os.Bundle
 import android.view.KeyEvent
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 
 class SofaApp : Application() {
     override fun onCreate() { super.onCreate(); Core.init(this) }
@@ -21,7 +25,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        remote = Remote.start(applicationContext, ::remoteKey)
+        if (Core.phone) {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            enableEdgeToEdge(SystemBarStyle.dark(0), SystemBarStyle.dark(0))
+        } else {
+            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            remote = Remote.start(applicationContext, ::remoteKey) // en el móvil no hay nada que manejar a distancia
+        }
         updateUrl()
         getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(net)
         setContent { Root() }

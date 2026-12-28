@@ -1,13 +1,17 @@
 package com.sofatv.app
 
+import android.content.pm.ActivityInfo
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -16,12 +20,17 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -103,7 +112,7 @@ fun PlayerScreen(p: Playing) {
         }
     }
 
-    fun showInfo() { infoUntil = System.currentTimeMillis() + 4000 }
+    fun showInfo() { infoUntil = System.currentTimeMillis() + if (Core.phone) 5000 else 4000 }
     fun go(delta: Int) {
         val c = current
         val i = c.index + delta
@@ -114,7 +123,9 @@ fun PlayerScreen(p: Playing) {
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(10000)
         ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http).setLoadErrorHandlingPolicy(FastFail))
-            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000).build()
+            .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
+            .apply { if (Core.phone) setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true).setHandleAudioBecomingNoisy(true) }
+            .build()
     }
     fun save() {
         val c = current.item
@@ -190,6 +201,15 @@ fun PlayerScreen(p: Playing) {
         onDispose { owner.lifecycle.removeObserver(o) }
     }
 
+    if (Core.phone) DisposableEffect(Unit) {
+        val a = ctx as android.app.Activity
+        val bars = WindowCompat.getInsetsController(a.window, a.window.decorView)
+        bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        bars.hide(WindowInsetsCompat.Type.systemBars())
+        a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        onDispose { bars.show(WindowInsetsCompat.Type.systemBars()); a.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED }
+    }
+
     fun toggle() { if (player.playWhenReady) player.pause() else player.play(); showInfo() }
     fun seek(ms: Long) {
         if (live) return
@@ -252,9 +272,39 @@ fun PlayerScreen(p: Playing) {
 
         val info = paused || infoUntil > System.currentTimeMillis()
         LaunchedEffect(infoUntil) { delay((infoUntil - System.currentTimeMillis()).coerceAtLeast(0) + 50); infoUntil = 0 }
-        if (info && err == null && panel == Panel.NONE) Column(
+        if (Core.phone && err == null) Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, null) {
+            if (panel != Panel.NONE) panel = Panel.NONE else if (info) infoUntil = 0 else showInfo()
+        }) {
+            if (info && panel == Panel.NONE) Column(Modifier.fillMaxSize().background(Color(0x99000000)).safeDrawingPadding().padding(16.dp), Arrangement.SpaceBetween) {
+                Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                    Btn("Volver") { Core.stopPlaying() }
+                    Column(Modifier.weight(1f)) {
+                        Text(item.name, color = Color.White, fontSize = 18.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        epg.firstOrNull()?.let { Text(it, color = Accent, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+                Row(Modifier.align(Alignment.CenterHorizontally), Arrangement.spacedBy(20.dp)) {
+                    if (!live) Btn("−10 s") { seek(-10_000) } else if (p.list.size > 1) Btn("Anterior") { go(-1) }
+                    Btn(if (paused) "Reanudar" else "Pausa") { toggle() }
+                    if (!live) Btn("+10 s") { seek(10_000) } else if (p.list.size > 1) Btn("Siguiente") { go(1) }
+                }
+                Column {
+                    if (!live && dur > 0) {
+                        var drag by remember { mutableStateOf<Float?>(null) }
+                        Slider(drag ?: pos.toFloat().coerceIn(0f, dur.toFloat()), { drag = it; showInfo() }, valueRange = 0f..dur.toFloat(),
+                            onValueChangeFinished = { drag?.let { player.seekTo(it.toLong()); pos = it.toLong() }; drag = null })
+                        Text("${time(drag?.toLong() ?: pos)} / ${time(dur)}", color = Color.White, fontSize = 14.sp)
+                    }
+                    Row(Modifier.padding(top = 6.dp), Arrangement.spacedBy(12.dp)) {
+                        if (p.list.size > 1) Btn(if (live) "Canales" else "Episodios") { panel = Panel.LIST }
+                        Btn("Audio, subtítulos y favorito") { panel = Panel.TRACKS }
+                    }
+                }
+            }
+        }
+        if (!Core.phone && info && err == null && panel == Panel.NONE) Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
-                .padding(start = 48.dp, end = 48.dp, top = 60.dp, bottom = 32.dp)) {
+                .padding(start = Edge, end = Edge, top = 60.dp, bottom = 32.dp)) {
             Text(item.name, color = Color.White, fontSize = 26.sp)
             if (live) {
                 epg.forEachIndexed { i, t -> Text(t, color = if (i == 0) Accent else Muted, fontSize = 16.sp) }
@@ -295,7 +345,7 @@ private fun tracks(pl: ExoPlayer, res: android.content.res.Resources, done: () -
 @Composable
 private fun BoxScope.SidePanel(list: List<Choice>) {
     val sel = list.indexOfFirst { it.selected }.coerceAtLeast(0)
-    LazyColumn(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(420.dp).background(Color(0xF0161B22)).padding(horizontal = 16.dp),
+    LazyColumn(Modifier.align(Alignment.CenterStart).fillMaxHeight().width(if (Core.phone) 340.dp else 420.dp).background(Color(0xF0161B22)).then(if (Core.phone) Modifier.safeDrawingPadding() else Modifier).padding(horizontal = 16.dp),
         state = rememberLazyListState((sel - 3).coerceAtLeast(0)), contentPadding = PaddingValues(vertical = 27.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         itemsIndexed(list) { i, c ->
             FocusBox(c.apply, Modifier.fillMaxWidth(), selected = c.selected, initial = i == sel) {

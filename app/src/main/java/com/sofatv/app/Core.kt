@@ -29,6 +29,7 @@ sealed interface Screen {
     data object Langs : Screen
     data object Groups : Screen
     data object NewVersion : Screen
+    data object Lists : Screen
     data class Main(val tab: Tab) : Screen
     data class Detail(val item: Item) : Screen
 }
@@ -99,6 +100,8 @@ object Core {
     var visit by mutableIntStateOf(0)
         private set
     var restore: String? = null
+    /** Menú de categorías en pantalla: ahí lleva ↓ desde las pestañas, esté donde esté cada cosa. */
+    var menu by mutableStateOf<androidx.compose.ui.focus.FocusRequester?>(null)
     private val focusStack = ArrayList<String?>()
     private var playFocus: String? = null
 
@@ -107,7 +110,18 @@ object Core {
     var playerKeys: ((KeyEvent) -> Boolean)? = null
     var playerAction: ((String, Long) -> Unit)? = null
 
+    /** Teléfono o tableta: diseño táctil y sin mando desde otro móvil. */
+    var phone = false
+        private set
+    private lateinit var net: android.net.ConnectivityManager
+    /** En el móvil, no gastar datos con descargas que pueden esperar. */
+    private fun saveData() = phone && net.isActiveNetworkMetered
+
     fun init(ctx: Context) {
+        val tv = listOf("android.software.leanback", "amazon.hardware.fire_tv").any(ctx.packageManager::hasSystemFeature) ||
+            ctx.resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_TYPE_MASK == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+        phone = !tv
+        net = ctx.getSystemService(android.net.ConnectivityManager::class.java)
         db = Db(ctx)
         power = ctx.getSystemService(android.os.PowerManager::class.java)
         ctx.registerReceiver(object : android.content.BroadcastReceiver() {
@@ -268,7 +282,7 @@ object Core {
         syncJob = scope.launch {
             prev?.cancelAndJoin()
             try {
-                val old = System.currentTimeMillis() - prefs.getLong("synced", 0) > 24 * 3600_000L
+                val old = System.currentTimeMillis() - prefs.getLong("synced", 0) > 24 * 3600_000L && !saveData()
                 val all = force || old || withContext(Dispatchers.IO) { Kind.main.all { db.cats(it).isEmpty() } }
                 val refresh = if (all) sources else listOfNotNull(only)
                 val broken = ArrayList<Source>()
@@ -324,7 +338,7 @@ object Core {
     /** El salvapantallas tapa la app, pero para el sistema el aparato sigue en uso. */
     @Volatile private var dreaming = false
     /** Con la app a la vista y sin reproducir, con salvapantallas o en reposo; nunca mientras se usa otra app. */
-    private fun mayClassify() = if (visible) playing == null else dreaming || !power.isInteractive
+    private fun mayClassify() = if (phone) visible && playing == null && !saveData() else if (visible) playing == null else dreaming || !power.isInteractive
     private var classifyJob: Job? = null
 
     /**

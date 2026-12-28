@@ -1,6 +1,6 @@
 # Sofá TV
 
-Reproductor IPTV para Fire TV y Android TV que se maneja también desde el móvil: escaneas un QR y lo usas como mando, teclado y buscador.
+Reproductor IPTV para Fire TV, Android TV y móviles Android. En la tele se maneja también desde el móvil: escaneas un QR y lo usas como mando, teclado y buscador.
 
 **La app no incluye canales, películas ni listas.** Cada persona añade las suyas y es responsable de tener derecho a verlas.
 
@@ -16,7 +16,7 @@ Reproductor IPTV para Fire TV y Android TV que se maneja también desde el móvi
 
 ## Instalación
 
-Requiere Fire OS 6 (Android 7.1) o posterior.
+Requiere Fire OS 6 (Android 7.1) o posterior. En un móvil basta con abrir el APK y permitir la instalación; para el Fire TV:
 
 1. Activa la depuración ADB en las opciones de desarrollador del Fire TV.
 2. Descarga el APK de [Releases](https://github.com/damagr/sofa-tv/releases/latest).

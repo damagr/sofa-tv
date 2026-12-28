@@ -45,6 +45,8 @@ val Panel1 = Color(0xFF1B212B)
 val Accent = Color(0xFFFFB454)
 val Muted = Color(0xFF9AA5B4)
 private val Ink = Color(0xFFF1F3F6)
+/** Margen lateral: en la tele deja fuera los bordes que algunas recortan. */
+val Edge get() = if (Core.phone) 16.dp else 48.dp
 
 @Composable
 fun Root() {
@@ -58,20 +60,21 @@ fun Root() {
                     // En mitad de Inicio, Atrás sube al menú; desde el menú, sale de la app.
                     val deep by remember { derivedStateOf { Core.focused?.startsWith("tab:") != true } }
                     BackHandler(!atRoot || s is Screen.Main && deep) { if (atRoot) Core.tab(Tab.HOME) else Core.back() }
-                    key(s, Core.visit) {
+                    key(s, Core.visit) { Box(if (Core.phone) Modifier.safeDrawingPadding() else Modifier) {
                         when (s) {
                             Screen.Login -> LoginScreen()
                             Screen.Langs -> LangsScreen()
                             Screen.Groups -> GroupsScreen()
                             Screen.NewVersion -> NewVersionScreen()
+                            Screen.Lists -> ListsScreen()
                             is Screen.Main -> MainScreen(s.tab)
                             is Screen.Detail -> DetailScreen(s.item)
                         }
-                    }
+                    } }
                 }
                 Core.message?.let { m ->
                     LaunchedEffect(m) { delay(2500); Core.message = null }
-                    Text(m, Modifier.align(Alignment.TopCenter).padding(top = 30.dp).clip(RoundedCornerShape(20.dp)).background(Accent)
+                    Text(m, Modifier.align(Alignment.TopCenter).padding(top = if (Core.phone) 60.dp else 30.dp).clip(RoundedCornerShape(20.dp)).background(Accent)
                         .padding(horizontal = 20.dp, vertical = 8.dp), Color.Black, fontSize = 16.sp)
                 }
             }
@@ -115,7 +118,7 @@ fun Bar(f: Float) = Box(Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerS
 
 /** Campo que solo abre el teclado al pulsar OK; mientras está enfocado, recibe lo que se escriba en el móvil. */
 @Composable
-fun Field(label: String, value: String, modifier: Modifier = Modifier, initial: Boolean = false, hint: String? = null, onChange: (String) -> Unit) {
+fun Field(label: String, value: String, modifier: Modifier = Modifier, initial: Boolean = false, hint: String? = null, lines: Int = 1, onChange: (String) -> Unit) {
     var editing by remember { mutableStateOf(false) }
     val change by rememberUpdatedState(onChange)
     val sink: (String) -> Unit = remember { { t -> change(t) } }
@@ -136,11 +139,11 @@ fun Field(label: String, value: String, modifier: Modifier = Modifier, initial: 
                 }
                 .onFocusChanged { if (it.isFocused) had = true else if (had) editing = false }
                 .clip(RoundedCornerShape(10.dp)).background(Panel1).border(3.dp, Accent, RoundedCornerShape(10.dp)).padding(14.dp),
-                singleLine = true, textStyle = TextStyle(Ink, fontSize = 17.sp), cursorBrush = SolidColor(Accent),
+                singleLine = lines == 1, maxLines = lines, textStyle = TextStyle(Ink, fontSize = 17.sp), cursorBrush = SolidColor(Accent),
                 keyboardOptions = KeyboardOptions(autoCorrectEnabled = false, imeAction = ImeAction.Done),
                 keyboardActions = KeyboardActions(onDone = { Core.restore = "field:$label"; editing = false }))
         } else FocusBox({ editing = true }, Modifier.fillMaxWidth(), "field:$label", initial, onFocus = { Core.textSink = sink }) {
-            Text(value.ifEmpty { hint ?: "Pulsa OK o escribe desde el móvil" }, Modifier.padding(14.dp), if (value.isEmpty()) Muted else Ink, fontSize = 17.sp, maxLines = 1)
+            Text(value.ifEmpty { hint ?: if (Core.phone) "Toca para escribir" else "Pulsa OK o escribe desde el móvil" }, Modifier.padding(14.dp), if (value.isEmpty()) Muted else Ink, fontSize = 17.sp, maxLines = 1)
         }
     }
 }
@@ -165,27 +168,43 @@ private fun LoginScreen() {
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
     var status by remember { mutableStateOf("") }
-    Row(Modifier.fillMaxSize().padding(48.dp), Arrangement.spacedBy(60.dp), Alignment.CenterVertically) {
+    @Composable fun Form() {
+        Text("O escríbelo aquí", fontSize = 24.sp)
+        Field("Servidor o enlace M3U (varios separados por espacios)", host, initial = true) { host = it }
+        Field("Usuario", user) { user = it }
+        Field("Contraseña", pass) { pass = it }
+        Text("Con un enlace M3U no hacen falta usuario ni contraseña.", color = Muted, fontSize = 15.sp)
+        Btn("Entrar") {
+            val m3u = Paste.urls(host).filter(Paste::isM3u)
+            val hosts = if (m3u.isNotEmpty()) emptyList() else host.split(Regex("[\\s,]+")).filter { it.isNotBlank() }.mapNotNull(Paste::host)
+            if (m3u.isEmpty() && (hosts.isEmpty() || user.isBlank() || pass.isBlank())) { status = "Faltan datos"; return@Btn }
+            status = "Conectando…"
+            scope.launch { try { Core.login(Account(hosts, user.trim(), pass.trim(), m3u)) } catch (e: java.io.IOException) { status = e.message.orEmpty() } }
+        }
+        Text(Core.syncText.ifEmpty { status }, color = Accent, fontSize = 17.sp)
+    }
+    if (Core.phone) {
+        var paste by remember { mutableStateOf("") }
+        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Edge), Arrangement.spacedBy(12.dp)) {
+            Text("Conecta tu cuenta", fontSize = 26.sp)
+            Field("Pega el mensaje de tu proveedor o un enlace M3U", paste, lines = 5) { paste = it }
+            Btn("Conectar") {
+                val a = Paste.parse(paste)
+                if (a == null) { status = "No encuentro usuario, contraseña y servidor en el texto"; return@Btn }
+                status = "Conectando…"
+                scope.launch { try { Core.login(a) } catch (e: java.io.IOException) { status = e.message.orEmpty() } }
+            }
+            Form()
+        }
+        return
+    }
+    Row(Modifier.fillMaxSize().padding(Edge), Arrangement.spacedBy(60.dp), Alignment.CenterVertically) {
         Column(Modifier.weight(1f), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
             Text("Hazlo desde el móvil", fontSize = 24.sp)
             Qr(230.dp)
             Text("Escanea el código con el móvil en la misma WiFi y pega el mensaje de tu proveedor.", color = Muted, fontSize = 17.sp)
         }
-        Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
-            Text("O escríbelo aquí", fontSize = 24.sp)
-            Field("Servidor o enlace M3U (varios separados por espacios)", host, initial = true) { host = it }
-            Field("Usuario", user) { user = it }
-            Field("Contraseña", pass) { pass = it }
-            Text("Con un enlace M3U no hacen falta usuario ni contraseña.", color = Muted, fontSize = 15.sp)
-            Btn("Entrar") {
-                val m3u = Paste.urls(host).filter(Paste::isM3u)
-                val hosts = if (m3u.isNotEmpty()) emptyList() else host.split(Regex("[\\s,]+")).filter { it.isNotBlank() }.mapNotNull(Paste::host)
-                if (m3u.isEmpty() && (hosts.isEmpty() || user.isBlank() || pass.isBlank())) { status = "Faltan datos"; return@Btn }
-                status = "Conectando…"
-                scope.launch { try { Core.login(Account(hosts, user.trim(), pass.trim(), m3u)) } catch (e: java.io.IOException) { status = e.message.orEmpty() } }
-            }
-            Text(Core.syncText.ifEmpty { status }, color = Accent, fontSize = 17.sp)
-        }
+        Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) { Form() }
     }
 }
 
@@ -198,11 +217,11 @@ private fun LangsScreen() {
     val sel = remember { Kind.main.associateWith { mutableStateListOf<String>().apply { addAll(Core.langs(it) ?: Core.defaultLangs) } } }
     // Si se eligen desde el móvil con esta pantalla abierta, se reflejan aquí.
     LaunchedEffect(v) { sel.forEach { (k, l) -> Core.langs(k)?.let { l.clear(); l.addAll(it) } } }
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp), Arrangement.spacedBy(14.dp)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = Edge, vertical = 27.dp), Arrangement.spacedBy(14.dp)) {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
-            Column {
-                Text("¿Qué idiomas quieres ver?", fontSize = 26.sp)
-                Text("El número indica las categorías de cada idioma. Desde el móvil puedes ajustar categorías sueltas.", color = Muted, fontSize = 16.sp)
+            Column(Modifier.weight(1f).padding(end = 12.dp)) {
+                Text("¿Qué idiomas quieres ver?", fontSize = 26.sp, lineHeight = 32.sp)
+                Text("El número indica las categorías de cada idioma." + if (Core.phone) "" else " Desde el móvil puedes ajustar categorías sueltas.", color = Muted, fontSize = 16.sp)
             }
             Btn("Guardar", initial = true) {
                 Core.setLangs(sel.mapValues { it.value.toSet() })
@@ -210,6 +229,18 @@ private fun LangsScreen() {
             }
         }
         if (counts.values.all { it.isEmpty() }) Text(Core.syncText.ifEmpty { "Cargando…" }, color = Accent)
+        if (Core.phone) {
+            LazyColumn(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Kind.main.forEach { k ->
+                    val chosen = sel.getValue(k)
+                    item { Text(k.label, Modifier.padding(top = 10.dp), fontSize = 20.sp) }
+                    items(Lang.names.keys.filter { it in counts[k].orEmpty() }) { c ->
+                        Btn((if (c in chosen) "✓  " else "     ") + Lang.names[c] + "  (${counts[k]!![c]})", Modifier.fillMaxWidth(), selected = c in chosen) { if (!chosen.remove(c)) chosen.add(c) }
+                    }
+                }
+            }
+            return@Column
+        }
         Row(Modifier.fillMaxSize(), Arrangement.spacedBy(24.dp)) {
             Kind.main.forEach { k ->
                 val chosen = sel.getValue(k)
@@ -233,20 +264,37 @@ private fun LangsScreen() {
 
 @Composable
 private fun MainScreen(tab: Tab) {
+    if (Core.phone) {
+        Column(Modifier.fillMaxSize()) {
+            if (Core.syncText.isNotEmpty()) Text(Core.syncText, Modifier.padding(horizontal = Edge, vertical = 4.dp), Muted, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Box(Modifier.weight(1f).fillMaxWidth()) { TabContent(tab) }
+            Row(Modifier.fillMaxWidth().background(Color(0xFF161B22))) {
+                (Tab.entries - Tab.PHONE).forEach { t ->
+                    Box(Modifier.weight(1f).height(56.dp).clickable { Core.tab(t) }, Alignment.Center) {
+                        Text(t.label, color = if (t == tab) Accent else Muted, fontSize = 14.sp, maxLines = 1)
+                    }
+                }
+            }
+        }
+        return
+    }
     Column(Modifier.fillMaxSize().padding(top = 22.dp)) {
-        Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp).focusGroup(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
-            Tab.entries.forEach { t -> Btn(t.label, selected = t == tab, fkey = "tab:$t", initial = t == tab) { Core.restore = "tab:$t"; Core.tab(t) } }
+        Row(Modifier.fillMaxWidth().padding(horizontal = Edge).focusGroup(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
+            Tab.entries.forEach { t -> Btn(t.label, Modifier.focusProperties { Core.menu?.let { down = it } }, selected = t == tab, fkey = "tab:$t", initial = t == tab) { Core.restore = "tab:$t"; Core.tab(t) } }
             Spacer(Modifier.weight(1f))
             Text(Core.syncText.ifEmpty { if (tab == Tab.HOME || tab.kind != null) "Mantén OK: favorito ★" else "" }, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(14.dp))
-        when (tab) {
-            Tab.HOME -> HomeTab()
-            Tab.LIVE, Tab.MOVIE, Tab.SERIES -> BrowseTab(tab.kind!!)
-            Tab.PHONE -> PhoneTab()
-            Tab.SETTINGS -> SettingsTab()
-        }
+        TabContent(tab)
     }
+}
+
+@Composable
+private fun TabContent(tab: Tab) = when (tab) {
+    Tab.HOME -> HomeTab()
+    Tab.LIVE, Tab.MOVIE, Tab.SERIES -> BrowseTab(tab.kind!!)
+    Tab.PHONE -> PhoneTab()
+    Tab.SETTINGS -> SettingsTab()
 }
 
 private fun activate(x: Item, list: List<Item>) = when (x.kind) {
@@ -277,8 +325,8 @@ private fun Card(x: Item, list: List<Item>, prefix: String, modifier: Modifier =
 private fun RowOf(title: String, list: List<Item>, progress: Map<String, Float> = emptyMap(), onClick: ((Item) -> Unit)? = null) {
     if (list.isEmpty()) return
     Column(Modifier.padding(bottom = 16.dp)) {
-        Text(title, Modifier.padding(start = 48.dp, bottom = 6.dp), fontSize = 19.sp)
-        LazyRow(contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text(title, Modifier.padding(start = Edge, bottom = 6.dp), fontSize = 19.sp)
+        LazyRow(contentPadding = PaddingValues(horizontal = Edge, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(list, { it.key }) { x ->
                 val w = if (x.kind == Kind.LIVE || x.kind == Kind.EPISODE) 190.dp else 140.dp
                 Card(x, list, "$title:", Modifier.width(w), progress[x.key], onClick?.let { { it(x) } } ?: { activate(x, list) })
@@ -299,11 +347,11 @@ private fun HomeTab() {
         Core.extras.firstOrNull { it.url == Core.TDT }?.let { t -> Core.cats(Kind.LIVE).firstOrNull { c -> Tag.of(c.id) == t.tag } }?.let { Core.db.items(Kind.LIVE, it.id) }.orEmpty(),
         Core.db.newest(Kind.MOVIE, 20), Core.db.newest(Kind.SERIES, 20)) }
     if (h.empty) {
-        Text("Aquí verás lo que dejes a medias, tus últimos canales y tus favoritos.\n\nPara guardar un favorito, mantén pulsado OK (o pulsa el botón de menú ≡) sobre cualquier canal, película o serie.",
-            Modifier.padding(48.dp), Muted, fontSize = 18.sp)
+        Text("Aquí verás lo que dejes a medias, tus últimos canales y tus favoritos.\n\nPara guardar un favorito, " + (if (Core.phone) "mantén el dedo" else "mantén pulsado OK (o pulsa el botón de menú ≡)") + " sobre cualquier canal, película o serie.",
+            Modifier.padding(Edge), Muted, fontSize = 18.sp)
         return
     }
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = if (Core.phone) 12.dp else 0.dp)) {
         RowOf("Seguir viendo", h.going.map { it.item }, h.going.associate { it.item.key to it.pos.toFloat() / it.dur.coerceAtLeast(1) }) { Core.play(listOf(it), it) }
         RowOf("Últimos canales", h.recent)
         RowOf("Canales favoritos", h.favs.getValue(Kind.LIVE))
@@ -322,14 +370,14 @@ private fun BrowseTab(kind: Kind) {
     val real = remember(v) { Core.cats(kind) }
     val hasFavs = Core.favKeys.any { it.startsWith("$kind:") }
     if (real.isEmpty()) {
-        Text(Core.syncText.ifEmpty { "No hay categorías con los idiomas elegidos. Cámbialos en Ajustes." }, Modifier.padding(48.dp), Muted, fontSize = 18.sp); return
+        Text(Core.syncText.ifEmpty { "No hay categorías con los idiomas elegidos. Cámbialos en Ajustes." }, Modifier.padding(Edge), Muted, fontSize = 18.sp); return
     }
     val gv = Core.genreVersion
     // Muchos proveedores lo meten todo en un solo grupo: entonces no hay nada que alternar.
     val canSwitch = kind != Kind.LIVE && real.size > 1
     val wantGenre = kind != Kind.LIVE && (b.byGenre || !canSwitch)
-    LaunchedEffect(v, gv, wantGenre) {
-        if (wantGenre) b.genres = withContext(Dispatchers.IO) { Core.db.genreCounts(kind).let { g -> if (g.isEmpty()) g else listOf("" to Core.db.count(kind)) + g } }
+    LaunchedEffect(v, gv) { // también en modo grupos: de esto depende que salga el botón para volver
+        if (kind != Kind.LIVE) b.genres = withContext(Dispatchers.IO) { Core.db.genreCounts(kind).let { g -> if (g.isEmpty()) g else listOf("" to Core.db.count(kind)) + g } }
     }
     val genres = b.genres
     // Las listas M3U no traen temáticas: ahí se usan sus grupos.
@@ -354,8 +402,44 @@ private fun BrowseTab(kind: Kind) {
         val r = withContext(Dispatchers.IO) { Core.db.search(kind, b.query, 200) }
         if (r != b.found) { b.foundGrid = LazyGridState(); b.found = r }
     }
-    Row(Modifier.fillMaxSize().padding(start = 48.dp)) {
-        LazyColumn(Modifier.width(270.dp).focusRestorer(), b.catList, PaddingValues(bottom = 27.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+    @Composable fun Search() {
+        Row(Modifier.fillMaxWidth().padding(start = if (Core.phone) Edge else 6.dp, end = Edge, bottom = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
+            Field("Buscar en ${kind.label}", b.query, Modifier.weight(1f), hint = "Buscar en ${kind.label}…") { b.query = it }
+            if (searching) Btn("✕ Quitar") { clear() }
+            else if (!Core.phone && canSwitch && !genres.isNullOrEmpty()) Btn(if (b.byGenre) "Grupos del proveedor" else "Ver por categorías") { Core.setByGenre(kind, !b.byGenre); b.catList = LazyListState() }
+        }
+    }
+    @Composable fun Results() {
+        val found = b.found
+        Box(Modifier.fillMaxSize().focusRequester(content).focusGroup()) {
+        if (searching && found != null && found.isEmpty()) Text("Nada en ${kind.label} con «${b.query}»", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+        else if (searching && found == null) Text("Buscando…", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+        else if (!searching && cats.isEmpty()) Text("Cargando…", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+        else if (!searching && b.status.isNotEmpty()) Text(b.status, Modifier.padding(20.dp), Muted, fontSize = 17.sp)
+        else LazyVerticalGrid(if (Core.phone) GridCells.Adaptive(if (kind == Kind.LIVE) 150.dp else 105.dp) else GridCells.Fixed(if (kind == Kind.LIVE) 4 else 5), Modifier.fillMaxSize(), if (searching) b.foundGrid else b.grid,
+            PaddingValues(start = if (Core.phone) Edge else 6.dp, end = Edge, top = 6.dp, bottom = 27.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            val shown = if (searching) found.orEmpty() else b.items
+            items(shown, { it.id }) { Card(it, shown, "grid:") }
+        }
+        }
+    }
+    if (Core.phone) {
+        Column(Modifier.fillMaxSize().padding(top = 10.dp)) {
+            Search()
+            LazyRow(state = b.catList, contentPadding = PaddingValues(horizontal = Edge, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(cats, { it.id }) { c -> Btn(c.name, selected = !searching && c.id == b.cat) { b.query = ""; Core.openCat(kind, c.id) } }
+                if (canSwitch && !genres.isNullOrEmpty()) item { Btn(if (b.byGenre) "Grupos del proveedor" else "Ver por categorías") { Core.setByGenre(kind, !b.byGenre); b.catList = LazyListState() } }
+            }
+            if (wantGenre && kind == Kind.MOVIE && Core.genreText.isNotEmpty()) Text(Core.genreText, Modifier.padding(horizontal = Edge), Muted, fontSize = 13.sp)
+            Results()
+        }
+        return
+    }
+    Row(Modifier.fillMaxSize().padding(start = Edge)) {
+        val menu = remember { FocusRequester() }
+        DisposableEffect(Unit) { Core.menu = menu; onDispose { if (Core.menu === menu) Core.menu = null } }
+        LazyColumn(Modifier.width(270.dp).focusRequester(menu).focusRestorer(), b.catList, PaddingValues(bottom = 27.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             items(cats, { it.id }) { c ->
                 FocusBox({ b.query = ""; Core.openCat(kind, c.id) }, Modifier.fillMaxWidth().focusProperties { right = content }, "cat:${c.id}", selected = !searching && c.id == b.cat,
                     onFocus = { if (!searching) pending = c.id }) {
@@ -366,24 +450,8 @@ private fun BrowseTab(kind: Kind) {
         }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.fillMaxSize()) {
-            Row(Modifier.fillMaxWidth().padding(start = 6.dp, end = 48.dp, bottom = 6.dp), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-                Field("Buscar en ${kind.label}", b.query, Modifier.weight(1f), hint = "Buscar en ${kind.label}…") { b.query = it }
-                if (searching) Btn("✕ Quitar") { clear() }
-                else if (canSwitch && !genres.isNullOrEmpty()) Btn(if (b.byGenre) "Grupos del proveedor" else "Ver por categorías") { Core.setByGenre(kind, !b.byGenre); b.catList = LazyListState() }
-            }
-            val found = b.found
-            Box(Modifier.fillMaxSize().focusRequester(content).focusGroup()) {
-            if (searching && found != null && found.isEmpty()) Text("Nada en ${kind.label} con «${b.query}»", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
-            else if (searching && found == null) Text("Buscando…", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
-            else if (!searching && cats.isEmpty()) Text("Cargando…", Modifier.padding(20.dp), Muted, fontSize = 17.sp)
-            else if (!searching && b.status.isNotEmpty()) Text(b.status, Modifier.padding(20.dp), Muted, fontSize = 17.sp)
-            else LazyVerticalGrid(GridCells.Fixed(if (kind == Kind.LIVE) 4 else 5), Modifier.fillMaxSize(), if (searching) b.foundGrid else b.grid,
-                PaddingValues(start = 6.dp, end = 48.dp, top = 6.dp, bottom = 27.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                val shown = if (searching) found.orEmpty() else b.items
-                items(shown, { it.id }) { Card(it, shown, "grid:") }
-            }
-            }
+            Search()
+            Results()
         }
     }
 }
@@ -394,9 +462,9 @@ private fun GroupsScreen() {
     val v = Core.version
     val l = remember(v) { Core.groups(Kind.LIVE) }
     val langs = Core.langs(Kind.LIVE)
-    Column(Modifier.fillMaxSize().padding(horizontal = 48.dp, vertical = 27.dp), Arrangement.spacedBy(14.dp)) {
-        Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
+    Column(Modifier.fillMaxSize().padding(horizontal = Edge, vertical = 27.dp), Arrangement.spacedBy(14.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Arrangement.spacedBy(10.dp)) {
+            Column(if (Core.phone) Modifier.fillMaxWidth() else Modifier.weight(1f)) {
                 Text("¿Qué canales quieres ver?", fontSize = 26.sp)
                 Text("Solo los grupos marcados salen en TV. Se guarda al momento.", color = Muted, fontSize = 16.sp)
             }
@@ -405,7 +473,7 @@ private fun GroupsScreen() {
             Btn("Listo", initial = true) { Core.back() }
         }
         if (l.isEmpty()) Text(Core.syncText.ifEmpty { "No hay grupos de canales" }, color = Accent)
-        LazyVerticalGrid(GridCells.Fixed(3), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp),
+        LazyVerticalGrid(GridCells.Fixed(if (Core.phone) 1 else 3), Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(l, { it.id }) { c ->
                 val on = Core.wanted(c, langs)
@@ -418,7 +486,7 @@ private fun GroupsScreen() {
 }
 
 @Composable
-private fun PhoneTab() = Row(Modifier.fillMaxSize().padding(48.dp), Arrangement.spacedBy(48.dp), Alignment.CenterVertically) {
+private fun PhoneTab() = Row(Modifier.fillMaxSize().padding(Edge), Arrangement.spacedBy(Edge), Alignment.CenterVertically) {
     Qr(280.dp)
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Tu móvil como mando", fontSize = 28.sp)
@@ -430,7 +498,7 @@ private fun PhoneTab() = Row(Modifier.fillMaxSize().padding(48.dp), Arrangement.
 @Composable
 private fun SettingsTab() {
     val act = LocalContext.current as MainActivity
-    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 48.dp, vertical = 10.dp).width(520.dp), Arrangement.spacedBy(10.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Edge, vertical = 10.dp).widthIn(max = 520.dp), Arrangement.spacedBy(10.dp)) {
         Btn("Idiomas de TV, películas y series", Modifier.fillMaxWidth(), fkey = "set:langs") { Core.open(Screen.Langs) }
         Btn("Elegir qué canales se ven (TDT y otros)", Modifier.fillMaxWidth(), fkey = "set:groups") { Core.open(Screen.Groups) }
         Btn("Actualizar el catálogo ahora", Modifier.fillMaxWidth()) { Core.sync(true) }
@@ -439,12 +507,43 @@ private fun SettingsTab() {
             Core.message = "Añadiendo la TDT…"
             scope.launch { Core.message = try { Core.addList("TDT", Core.TDT); "TDT añadida: está en la sección TV" } catch (e: java.io.IOException) { e.message } }
         }
+        Btn("Listas añadidas", Modifier.fillMaxWidth(), fkey = "set:lists") { Core.open(Screen.Lists) }
         Btn("Cambiar de cuenta", Modifier.fillMaxWidth(), fkey = "set:login") { Core.open(Screen.Login) }
-        Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
+        if (!Core.phone) Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
         val version = remember { Updater.current(act) }
         Btn("Buscar actualizaciones", Modifier.fillMaxWidth(), fkey = "set:update") { Core.checkUpdate(act.applicationContext, asked = true) }
         Text("Versión $version", color = Muted, fontSize = 16.sp)
         Core.api?.let { Text("Origen: ${(listOf(it.label) + Core.extras.map { e -> e.name }).joinToString()}", color = Muted, fontSize = 16.sp) }
+    }
+}
+
+/** Listas M3U que se suman a la cuenta principal. */
+@Composable
+private fun ListsScreen() {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var sure by remember { mutableStateOf<String?>(null) }
+    val v = Core.version
+    val lists = remember(v) { Core.extras }
+    fun add(n: String, u: String) {
+        Core.message = "Añadiendo…"
+        scope.launch { Core.message = try { Core.addList(n, u); name = ""; url = ""; Core.version++; "Lista añadida" } catch (e: java.io.IOException) { e.message } }
+    }
+    LaunchedEffect(sure) { if (sure != null) { delay(4000); sure = null } }
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Edge, vertical = 27.dp).widthIn(max = 620.dp), Arrangement.spacedBy(12.dp)) {
+        Text("Listas añadidas", fontSize = 26.sp)
+        Text("Se suman a tu cuenta, sin sustituirla.", color = Muted, fontSize = 16.sp)
+        lists.forEach { x -> key(x.tag) {
+            Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(12.dp), Alignment.CenterVertically) {
+                Text(x.name, Modifier.weight(1f), fontSize = 18.sp)
+                Btn(if (sure == x.tag) "¿Seguro?" else "Quitar") { if (sure == x.tag) { sure = null; scope.launch { Core.removeList(x.tag) } } else sure = x.tag }
+            }
+        } }
+        if (lists.none { it.url == Core.TDT }) Btn("Añadir la TDT en abierto", Modifier.fillMaxWidth()) { add("TDT", Core.TDT) }
+        Field("Nombre", name, initial = true) { name = it }
+        Field("Enlace M3U", url) { url = it }
+        Btn("Añadir lista") { Paste.urls(url).firstOrNull()?.let { add(name.trim(), it) } ?: run { Core.message = "Pega un enlace que empiece por http" } }
     }
 }
 
@@ -455,9 +554,9 @@ private fun NewVersionScreen() {
     val scope = rememberCoroutineScope()
     var status by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxSize().padding(48.dp), Arrangement.spacedBy(18.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
+    Column(Modifier.fillMaxSize().padding(Edge), Arrangement.spacedBy(18.dp, Alignment.CenterVertically), Alignment.CenterHorizontally) {
         Text("Hay una versión nueva: ${u.version}", fontSize = 28.sp)
-        Text("Tienes la ${Updater.current(ctx)}. Se conservan tu cuenta, favoritos y ajustes.\nLa tele te pedirá confirmar y, la primera vez, permitir que Sofá TV instale aplicaciones.",
+        Text("Tienes la ${Updater.current(ctx)}. Se conservan tu cuenta, favoritos y ajustes.\nEl sistema te pedirá confirmar y, la primera vez, permitir que Sofá TV instale aplicaciones.",
             color = Muted, fontSize = 16.sp, lineHeight = 24.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Btn("Actualizar", initial = true) {
@@ -466,7 +565,7 @@ private fun NewVersionScreen() {
                 scope.launch {
                     status = try {
                         val f = withContext(Dispatchers.IO) { Updater.download(ctx, u) { p -> scope.launch { status = "Descargando… $p %" } } }
-                        Updater.install(ctx, f); "Confirma la instalación en la tele. Si no aparece, pulsa Actualizar otra vez."
+                        Updater.install(ctx, f); "Confirma la instalación. Si no aparece, pulsa Actualizar otra vez."
                     } catch (e: java.io.IOException) { e.message.orEmpty() }
                     catch (e: android.content.ActivityNotFoundException) { "Este aparato no permite instalar desde la app" }
                     busy = false
@@ -477,6 +576,12 @@ private fun NewVersionScreen() {
         Text(status, color = Accent, fontSize = 17.sp)
     }
 }
+
+/** Carátula y texto: en paralelo en la tele, uno sobre otro en el móvil. */
+@Composable
+private fun Split(side: @Composable () -> Unit, main: @Composable () -> Unit) =
+    if (Core.phone) Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(Edge), Arrangement.spacedBy(16.dp)) { side(); main() }
+    else Row(Modifier.fillMaxSize().padding(start = Edge, top = 27.dp), Arrangement.spacedBy(32.dp)) { side(); Box(Modifier.weight(1f)) { main() } }
 
 @Composable
 private fun DetailScreen(x: Item) {
@@ -495,16 +600,17 @@ private fun DetailScreen(x: Item) {
     }
     val all = info?.seasons.orEmpty().flatMap { it.episodes }
     val seen = remember(v, info) { Core.db.history(false).filter { it.item.parent == x.id && it.item.kind == Kind.EPISODE } }
-    Row(Modifier.fillMaxSize().padding(start = 48.dp, top = 27.dp), Arrangement.spacedBy(32.dp)) {
-        Box(Modifier.width(220.dp).aspectRatio(2f / 3).clip(RoundedCornerShape(12.dp)).background(Panel1)) {
+    Split({
+        Box(Modifier.width(if (Core.phone) 140.dp else 220.dp).aspectRatio(2f / 3).clip(RoundedCornerShape(12.dp)).background(Panel1)) {
             if (x.img.startsWith("http")) AsyncImage(x.img, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
         }
-        Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
-            Text(x.name, Modifier.padding(end = 48.dp), fontSize = 28.sp, maxLines = 2, lineHeight = 34.sp)
+    }) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(x.name, Modifier.padding(end = Edge), fontSize = 28.sp, maxLines = 2, lineHeight = 34.sp)
             if (genres.isNotEmpty()) Text(genres.joinToString(" · "), color = Accent, fontSize = 16.sp)
             if (audio.isNotEmpty() && audio != "und") Text("Audio: " + java.util.Locale(audio).getDisplayLanguage(java.util.Locale("es")), color = Muted, fontSize = 16.sp)
-            Text((info?.plot ?: plot), Modifier.padding(end = 48.dp), Muted, fontSize = 17.sp, maxLines = if (x.kind == Kind.MOVIE) 10 else 3, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text((info?.plot ?: plot), Modifier.padding(end = Edge), Muted, fontSize = 17.sp, maxLines = if (x.kind == Kind.MOVIE) 10 else 3, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (x.kind == Kind.MOVIE) {
                     val p = remember(v) { Core.db.progress(x) }
                     Btn(if (p != null) "Continuar" else "Ver", initial = true, fkey = "play") { Core.play(listOf(x), x) }
@@ -517,11 +623,11 @@ private fun DetailScreen(x: Item) {
                 info?.let { i ->
                     if (i.seasons.isEmpty()) Text("No hay episodios disponibles", color = Muted)
                     var n by remember { mutableIntStateOf(i.seasons.indexOfFirst { s -> s.episodes.any { it.id == seen.firstOrNull()?.item?.id } }.coerceAtLeast(0)) }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(end = 48.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), contentPadding = PaddingValues(end = Edge)) {
                         itemsIndexed(i.seasons) { k, s -> Btn(s.name, selected = k == n) { n = k } }
                     }
-                    LazyColumn(Modifier.padding(end = 48.dp), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 27.dp)) {
-                        items(i.seasons.getOrNull(n)?.episodes.orEmpty(), { it.id }) { e ->
+                    val eps = i.seasons.getOrNull(n)?.episodes.orEmpty()
+                    @Composable fun Episode(e: Item) {
                             val p = seen.firstOrNull { it.item.id == e.id }
                             FocusBox({ Core.play(all, e) }, Modifier.fillMaxWidth(), "ep:${e.id}") {
                                 Column {
@@ -529,7 +635,10 @@ private fun DetailScreen(x: Item) {
                                     if (p != null) Bar(p.pos.toFloat() / p.dur.coerceAtLeast(1))
                                 }
                             }
-                        }
+                    }
+                    if (Core.phone) eps.forEach { e -> key(e.id) { Episode(e) } } // la ficha entera ya se desplaza
+                    else LazyColumn(Modifier.padding(end = Edge), verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 27.dp)) {
+                        items(eps, { it.id }) { Episode(it) }
                     }
                 }
             }
