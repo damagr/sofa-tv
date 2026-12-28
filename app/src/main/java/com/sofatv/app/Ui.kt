@@ -55,8 +55,10 @@ fun Root() {
                 if (playing != null) PlayerScreen(playing) else {
                     val s = Core.stack.last()
                     val atRoot = Core.stack.size == 1 && (s !is Screen.Main || s.tab == Tab.HOME)
-                    BackHandler(!atRoot) { Core.back() }
-                    key(s) {
+                    // En mitad de Inicio, Atrás sube al menú; desde el menú, sale de la app.
+                    val deep by remember { derivedStateOf { Core.focused?.startsWith("tab:") != true } }
+                    BackHandler(!atRoot || s is Screen.Main && deep) { if (atRoot) Core.tab(Tab.HOME) else Core.back() }
+                    key(s, Core.visit) {
                         when (s) {
                             Screen.Login -> LoginScreen()
                             Screen.Langs -> LangsScreen()
@@ -120,7 +122,7 @@ fun Field(label: String, value: String, modifier: Modifier = Modifier, initial: 
     DisposableEffect(Unit) { onDispose { if (Core.textSink === sink) Core.textSink = null } }
     val req = remember { FocusRequester() }
     Column(modifier) {
-        if (hint == null) Text(label, color = Muted, fontSize = 13.sp, modifier = Modifier.padding(bottom = 4.dp))
+        if (hint == null) Text(label, color = Muted, fontSize = 15.sp, modifier = Modifier.padding(bottom = 4.dp))
         if (editing) {
             var had by remember { mutableStateOf(false) }
             LaunchedEffect(Unit) { req.requestFocus() }
@@ -167,14 +169,14 @@ private fun LoginScreen() {
         Column(Modifier.weight(1f), Arrangement.spacedBy(14.dp), Alignment.CenterHorizontally) {
             Text("Hazlo desde el móvil", fontSize = 24.sp)
             Qr(230.dp)
-            Text("Escanea el código con el móvil en la misma WiFi y pega el mensaje de tu proveedor.", color = Muted, fontSize = 15.sp)
+            Text("Escanea el código con el móvil en la misma WiFi y pega el mensaje de tu proveedor.", color = Muted, fontSize = 17.sp)
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             Text("O escríbelo aquí", fontSize = 24.sp)
             Field("Servidor o enlace M3U (varios separados por espacios)", host, initial = true) { host = it }
             Field("Usuario", user) { user = it }
             Field("Contraseña", pass) { pass = it }
-            Text("Con un enlace M3U no hacen falta usuario ni contraseña.", color = Muted, fontSize = 13.sp)
+            Text("Con un enlace M3U no hacen falta usuario ni contraseña.", color = Muted, fontSize = 15.sp)
             Btn("Entrar") {
                 val m3u = Paste.urls(host).filter(Paste::isM3u)
                 val hosts = if (m3u.isNotEmpty()) emptyList() else host.split(Regex("[\\s,]+")).filter { it.isNotBlank() }.mapNotNull(Paste::host)
@@ -182,7 +184,7 @@ private fun LoginScreen() {
                 status = "Conectando…"
                 scope.launch { try { Core.login(Account(hosts, user.trim(), pass.trim(), m3u)) } catch (e: java.io.IOException) { status = e.message.orEmpty() } }
             }
-            Text(Core.syncText.ifEmpty { status }, color = Accent, fontSize = 15.sp)
+            Text(Core.syncText.ifEmpty { status }, color = Accent, fontSize = 17.sp)
         }
     }
 }
@@ -200,7 +202,7 @@ private fun LangsScreen() {
         Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
             Column {
                 Text("¿Qué idiomas quieres ver?", fontSize = 26.sp)
-                Text("El número indica las categorías de cada idioma. Desde el móvil puedes ajustar categorías sueltas.", color = Muted, fontSize = 14.sp)
+                Text("El número indica las categorías de cada idioma. Desde el móvil puedes ajustar categorías sueltas.", color = Muted, fontSize = 16.sp)
             }
             Btn("Guardar", initial = true) {
                 Core.setLangs(sel.mapValues { it.value.toSet() })
@@ -218,7 +220,7 @@ private fun LangsScreen() {
                             FocusBox({ if (!chosen.remove(c)) chosen.add(c) }, Modifier.fillMaxWidth(), selected = c in chosen) {
                                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 9.dp), Arrangement.SpaceBetween) {
                                     Text((if (c in chosen) "✓  " else "     ") + Lang.names[c], fontSize = 16.sp)
-                                    Text("${counts[k]!![c]}", color = Muted, fontSize = 14.sp)
+                                    Text("${counts[k]!![c]}", color = Muted, fontSize = 16.sp)
                                 }
                             }
                         }
@@ -235,7 +237,7 @@ private fun MainScreen(tab: Tab) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 48.dp).focusGroup(), Arrangement.spacedBy(8.dp), Alignment.CenterVertically) {
             Tab.entries.forEach { t -> Btn(t.label, selected = t == tab, fkey = "tab:$t", initial = t == tab) { Core.restore = "tab:$t"; Core.tab(t) } }
             Spacer(Modifier.weight(1f))
-            Text(Core.syncText, color = Muted, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(Core.syncText.ifEmpty { if (tab == Tab.HOME || tab.kind != null) "Mantén OK: favorito ★" else "" }, color = Muted, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Spacer(Modifier.height(14.dp))
         when (tab) {
@@ -260,12 +262,13 @@ private fun Card(x: Item, list: List<Item>, prefix: String, modifier: Modifier =
         Column {
             Box(Modifier.fillMaxWidth().aspectRatio(if (wide) 16f / 9 else 2f / 3).background(Color(0xFF11151B)), Alignment.Center) {
                 Text(x.name.take(1), color = Color(0xFF39424F), fontSize = 34.sp)
-                Core.listName(x.id)?.let { Text(it, Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC3A3020)).padding(horizontal = 5.dp), Accent, fontSize = 10.sp) }
+                Core.listName(x.id)?.let { Text(it, Modifier.align(Alignment.TopStart).padding(6.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC3A3020)).padding(horizontal = 5.dp), Accent, fontSize = 12.sp) }
                 if (x.img.startsWith("http")) AsyncImage(x.img, null, Modifier.fillMaxSize().padding(if (x.kind == Kind.LIVE) 10.dp else 0.dp),
                     contentScale = if (x.kind == Kind.LIVE) ContentScale.Fit else ContentScale.Crop)
+                if (x.key in Core.favKeys) Text("★", Modifier.align(Alignment.TopEnd).padding(5.dp).clip(RoundedCornerShape(5.dp)).background(Color(0xCC000000)).padding(horizontal = 5.dp), Accent, fontSize = 16.sp)
             }
             if (progress != null) Bar(progress)
-            Text(x.name, Modifier.padding(8.dp), fontSize = 13.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 16.sp)
+            Text(x.name, Modifier.padding(8.dp), fontSize = 15.sp, minLines = 2, maxLines = 2, overflow = TextOverflow.Ellipsis, lineHeight = 19.sp)
         }
     }
 }
@@ -277,21 +280,25 @@ private fun RowOf(title: String, list: List<Item>, progress: Map<String, Float> 
         Text(title, Modifier.padding(start = 48.dp, bottom = 6.dp), fontSize = 19.sp)
         LazyRow(contentPadding = PaddingValues(horizontal = 48.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             items(list, { it.key }) { x ->
-                val w = if (x.kind == Kind.LIVE || x.kind == Kind.EPISODE) 190.dp else 130.dp
+                val w = if (x.kind == Kind.LIVE || x.kind == Kind.EPISODE) 190.dp else 140.dp
                 Card(x, list, "$title:", Modifier.width(w), progress[x.key], onClick?.let { { it(x) } } ?: { activate(x, list) })
             }
         }
     }
 }
 
-private class Home(val going: List<Progress>, val recent: List<Item>, val favs: Map<Kind, List<Item>>)
+private class Home(val going: List<Progress>, val recent: List<Item>, val favs: Map<Kind, List<Item>>, val tdt: List<Item>, val films: List<Item>, val series: List<Item>) {
+    val empty get() = going.isEmpty() && recent.isEmpty() && favs.values.all { it.isEmpty() } && tdt.isEmpty() && films.isEmpty() && series.isEmpty()
+}
 
 @Composable
 private fun HomeTab() {
     val v = Core.version
     // Lectura pequeña y local: en el hilo principal para que el foco pueda restaurarse al volver.
-    val h = remember(v) { Home(Core.db.history(false), Core.db.history(true).map { it.item }, Kind.main.associateWith { Core.db.favs(it) }) }
-    if (h.going.isEmpty() && h.recent.isEmpty() && h.favs.values.all { it.isEmpty() }) {
+    val h = remember(v) { Home(Core.db.history(false), Core.db.history(true).map { it.item }, Kind.main.associateWith { Core.db.favs(it) },
+        Core.extras.firstOrNull { it.url == Core.TDT }?.let { t -> Core.cats(Kind.LIVE).firstOrNull { c -> Tag.of(c.id) == t.tag } }?.let { Core.db.items(Kind.LIVE, it.id) }.orEmpty(),
+        Core.db.newest(Kind.MOVIE, 20), Core.db.newest(Kind.SERIES, 20)) }
+    if (h.empty) {
         Text("Aquí verás lo que dejes a medias, tus últimos canales y tus favoritos.\n\nPara guardar un favorito, mantén pulsado OK (o pulsa el botón de menú ≡) sobre cualquier canal, película o serie.",
             Modifier.padding(48.dp), Muted, fontSize = 18.sp)
         return
@@ -302,6 +309,9 @@ private fun HomeTab() {
         RowOf("Canales favoritos", h.favs.getValue(Kind.LIVE))
         RowOf("Películas favoritas", h.favs.getValue(Kind.MOVIE))
         RowOf("Series favoritas", h.favs.getValue(Kind.SERIES))
+        RowOf("TDT en abierto", h.tdt)
+        RowOf("Películas añadidas hace poco", h.films)
+        RowOf("Series añadidas o ampliadas hace poco", h.series)
     }
 }
 
@@ -310,6 +320,7 @@ private fun BrowseTab(kind: Kind) {
     val b = Core.browse.getValue(kind)
     val v = Core.version
     val real = remember(v) { Core.cats(kind) }
+    val hasFavs = Core.favKeys.any { it.startsWith("$kind:") }
     if (real.isEmpty()) {
         Text(Core.syncText.ifEmpty { "No hay categorías con los idiomas elegidos. Cámbialos en Ajustes." }, Modifier.padding(48.dp), Muted, fontSize = 18.sp); return
     }
@@ -322,11 +333,13 @@ private fun BrowseTab(kind: Kind) {
     }
     val genres = b.genres
     // Las listas M3U no traen temáticas: ahí se usan sus grupos.
-    val cats = remember(real, genres, wantGenre) {
-        if (!wantGenre || genres?.isEmpty() == true) real
+    val cats = remember(real, genres, wantGenre, hasFavs) {
+        val l = if (!wantGenre || genres?.isEmpty() == true) real
         else genres.orEmpty().map { (g, n) -> Cat(kind, Genre.PREFIX + g, "${g.ifEmpty { "Todas" }}  ($n)", "", null, true) }
+        if (hasFavs && l.isNotEmpty()) listOf(Cat(kind, Core.FAVS, "★ Favoritos", "", null, true)) + l else l
     }
-    LaunchedEffect(cats) { if (cats.isNotEmpty()) Core.openCat(kind, cats.firstOrNull { it.id == b.cat }?.id ?: cats.first().id) }
+    LaunchedEffect(Core.favKeys) { if (hasFavs && b.cat == Core.FAVS) Core.openCat(kind, Core.FAVS) }
+    LaunchedEffect(cats) { if (cats.isNotEmpty()) Core.openCat(kind, (cats.firstOrNull { it.id == b.cat } ?: cats.first { it.id != Core.FAVS }).id) }
     var pending by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(pending) { pending?.let { delay(300); Core.openCat(kind, it) } }
     val searching = b.query.isNotBlank()
@@ -342,14 +355,14 @@ private fun BrowseTab(kind: Kind) {
         if (r != b.found) { b.foundGrid = LazyGridState(); b.found = r }
     }
     Row(Modifier.fillMaxSize().padding(start = 48.dp)) {
-        LazyColumn(Modifier.width(250.dp).focusRestorer(), b.catList, PaddingValues(bottom = 27.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+        LazyColumn(Modifier.width(270.dp).focusRestorer(), b.catList, PaddingValues(bottom = 27.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
             items(cats, { it.id }) { c ->
                 FocusBox({ b.query = ""; Core.openCat(kind, c.id) }, Modifier.fillMaxWidth().focusProperties { right = content }, "cat:${c.id}", selected = !searching && c.id == b.cat,
                     onFocus = { if (!searching) pending = c.id }) {
-                    Text(c.name, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(c.name, Modifier.padding(horizontal = 12.dp, vertical = 9.dp), fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
-            if (wantGenre && kind == Kind.MOVIE && Core.genreText.isNotEmpty()) item { Text(Core.genreText, Modifier.padding(8.dp), Muted, fontSize = 12.sp) }
+            if (wantGenre && kind == Kind.MOVIE && Core.genreText.isNotEmpty()) item { Text(Core.genreText, Modifier.padding(8.dp), Muted, fontSize = 14.sp) }
         }
         Spacer(Modifier.width(18.dp))
         Column(Modifier.fillMaxSize()) {
@@ -385,7 +398,7 @@ private fun GroupsScreen() {
         Row(Modifier.fillMaxWidth(), Arrangement.spacedBy(10.dp), Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("¿Qué canales quieres ver?", fontSize = 26.sp)
-                Text("Solo los grupos marcados salen en TV. Se guarda al momento.", color = Muted, fontSize = 14.sp)
+                Text("Solo los grupos marcados salen en TV. Se guarda al momento.", color = Muted, fontSize = 16.sp)
             }
             Btn("Marcar todos") { Core.setCats(Kind.LIVE, l.map { it.id }, true) }
             Btn("Quitar todos") { Core.setCats(Kind.LIVE, l.map { it.id }, false) }
@@ -397,7 +410,7 @@ private fun GroupsScreen() {
             items(l, { it.id }) { c ->
                 val on = Core.wanted(c, langs)
                 FocusBox({ Core.setCat(Kind.LIVE, c.id, !on) }, Modifier.fillMaxWidth(), selected = on) {
-                    Text((if (on) "✓  " else "     ") + c.name, Modifier.padding(horizontal = 14.dp, vertical = 9.dp), if (on) Ink else Muted, fontSize = 15.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text((if (on) "✓  " else "     ") + c.name, Modifier.padding(horizontal = 14.dp, vertical = 9.dp), if (on) Ink else Muted, fontSize = 17.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
         }
@@ -410,7 +423,7 @@ private fun PhoneTab() = Row(Modifier.fillMaxSize().padding(48.dp), Arrangement.
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Tu móvil como mando", fontSize = 28.sp)
         Text("Escanéalo con la cámara, en la misma WiFi que la tele.\nPodrás escribir, buscar, elegir qué ver y controlar la reproducción.\nGuarda la página en favoritos: el código no cambia.", color = Muted, fontSize = 17.sp, lineHeight = 26.sp)
-        Core.remoteUrl?.let { Text(it.substringBefore("#"), color = Accent, fontSize = 15.sp) }
+        Core.remoteUrl?.let { Text(it.substringBefore("#"), color = Accent, fontSize = 17.sp) }
     }
 }
 
@@ -430,8 +443,8 @@ private fun SettingsTab() {
         Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
         val version = remember { Updater.current(act) }
         Btn("Buscar actualizaciones", Modifier.fillMaxWidth(), fkey = "set:update") { Core.checkUpdate(act.applicationContext, asked = true) }
-        Text("Versión $version", color = Muted, fontSize = 14.sp)
-        Core.api?.let { Text("Origen: ${(listOf(it.label) + Core.extras.map { e -> e.name }).joinToString()}", color = Muted, fontSize = 14.sp) }
+        Text("Versión $version", color = Muted, fontSize = 16.sp)
+        Core.api?.let { Text("Origen: ${(listOf(it.label) + Core.extras.map { e -> e.name }).joinToString()}", color = Muted, fontSize = 16.sp) }
     }
 }
 
@@ -461,7 +474,7 @@ private fun NewVersionScreen() {
             }
             Btn("Ahora no") { Core.back() }
         }
-        Text(status, color = Accent, fontSize = 15.sp)
+        Text(status, color = Accent, fontSize = 17.sp)
     }
 }
 
@@ -488,9 +501,9 @@ private fun DetailScreen(x: Item) {
         }
         Column(Modifier.weight(1f), Arrangement.spacedBy(12.dp)) {
             Text(x.name, Modifier.padding(end = 48.dp), fontSize = 28.sp, maxLines = 2, lineHeight = 34.sp)
-            if (genres.isNotEmpty()) Text(genres.joinToString(" · "), color = Accent, fontSize = 14.sp)
-            if (audio.isNotEmpty() && audio != "und") Text("Audio: " + java.util.Locale(audio).getDisplayLanguage(java.util.Locale("es")), color = Muted, fontSize = 14.sp)
-            Text((info?.plot ?: plot), Modifier.padding(end = 48.dp), Muted, fontSize = 15.sp, maxLines = if (x.kind == Kind.MOVIE) 10 else 3, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
+            if (genres.isNotEmpty()) Text(genres.joinToString(" · "), color = Accent, fontSize = 16.sp)
+            if (audio.isNotEmpty() && audio != "und") Text("Audio: " + java.util.Locale(audio).getDisplayLanguage(java.util.Locale("es")), color = Muted, fontSize = 16.sp)
+            Text((info?.plot ?: plot), Modifier.padding(end = 48.dp), Muted, fontSize = 17.sp, maxLines = if (x.kind == Kind.MOVIE) 10 else 3, overflow = TextOverflow.Ellipsis, lineHeight = 21.sp)
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 if (x.kind == Kind.MOVIE) {
                     val p = remember(v) { Core.db.progress(x) }

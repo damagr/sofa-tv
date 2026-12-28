@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -14,6 +15,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -70,6 +72,8 @@ fun PlayerScreen(p: Playing) {
     var buffering by remember { mutableStateOf(true) }
     var error by remember { mutableStateOf<String?>(null) }
     var epg by remember { mutableStateOf<List<String>>(emptyList()) }
+    var retry by remember { mutableIntStateOf(0) }
+    var closing by remember { mutableIntStateOf(0) }
     val current by rememberUpdatedState(p)
     val urls = remember(item.key) { Core.of(item)?.urls(item).orEmpty() }
     var attempt by remember(item.key) { mutableIntStateOf(0) }
@@ -148,8 +152,15 @@ fun PlayerScreen(p: Playing) {
             epg = withContext(Dispatchers.IO) { runCatching { Core.of(item)?.epg(item) }.getOrNull().orEmpty() }
         }
     }
-    LaunchedEffect(error) { Core.playError = error }
-    LaunchedEffect(item.key, attempt, waits) {
+    LaunchedEffect(error) {
+        Core.playError = error
+        if (error == null) return@LaunchedEffect
+        // Olvidado en un error, el reproductor frenaría para siempre lo que espera a que no se vea nada.
+        for (s in 60 downTo 1) { closing = s; delay(1000) }
+        Core.stopPlaying(); Core.message = "Cerrado: ${current.item.name} no se puede reproducir"
+    }
+    fun again() { failure[0] = null; attempt = 0; waits = 0; buffering = true; error = null; retry++ }
+    LaunchedEffect(item.key, attempt, waits, retry) {
         val url = urls.getOrNull(attempt) ?: run { error = "Este contenido ya no está en el catálogo"; return@LaunchedEffect }
         if (waits > 0) delay(3000)
         val carry = if (player.currentMediaItem?.mediaId == item.key) player.currentPosition else 0L
@@ -208,6 +219,8 @@ fun PlayerScreen(p: Playing) {
             }
             if (media != null) { if (down) media(); return@keys true }
             if (panel != Panel.NONE) return@keys false
+            // Con el error en pantalla, ←, → y OK son de sus botones.
+            if (error != null && !(live && (e.keyCode == KeyEvent.KEYCODE_DPAD_UP || e.keyCode == KeyEvent.KEYCODE_DPAD_DOWN))) return@keys false
             val nav: (() -> Unit)? = when (e.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { { if (live) showInfo() else toggle() } }
                 KeyEvent.KEYCODE_DPAD_UP -> { { if (live) go(1) else showInfo() } }
@@ -224,28 +237,41 @@ fun PlayerScreen(p: Playing) {
 
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         AndroidView({ PlayerView(it).apply { useController = false; this.player = player; keepScreenOn = true; isFocusable = false } }, Modifier.fillMaxSize())
-        if (error != null) Text(error!!, Modifier.align(Alignment.Center).background(Color(0xCC000000)).padding(20.dp), Color.White, fontSize = 20.sp)
-        else if (buffering) Text(if (attempt > 0) "Probando servidor ${attempt + 1} de ${urls.size}…" else "Cargando…", Modifier.align(Alignment.Center), Color.White, fontSize = 20.sp)
+        val err = error
+        if (err != null && panel == Panel.NONE) Column(Modifier.align(Alignment.Center).widthIn(max = 700.dp).background(Color(0xE6161B22), RoundedCornerShape(14.dp)).padding(28.dp),
+            Arrangement.spacedBy(16.dp), Alignment.CenterHorizontally) {
+            Text(item.name, color = Accent, fontSize = 22.sp)
+            Text(err, color = Color.White, fontSize = 19.sp, textAlign = TextAlign.Center)
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Btn("Reintentar", initial = true) { again() }
+                if (live && p.list.size > 1) Btn("Siguiente canal") { go(1) }
+                Btn("Volver") { Core.stopPlaying() }
+            }
+            Text("Se cierra solo en $closing s", color = Muted, fontSize = 16.sp)
+        } else if (err == null && buffering) Text(if (attempt > 0) "Probando servidor ${attempt + 1} de ${urls.size}…" else "Cargando…", Modifier.align(Alignment.Center), Color.White, fontSize = 20.sp)
 
         val info = paused || infoUntil > System.currentTimeMillis()
         LaunchedEffect(infoUntil) { delay((infoUntil - System.currentTimeMillis()).coerceAtLeast(0) + 50); infoUntil = 0 }
-        if (info && panel == Panel.NONE) Column(
+        if (info && err == null && panel == Panel.NONE) Column(
             Modifier.align(Alignment.BottomStart).fillMaxWidth().background(Brush.verticalGradient(listOf(Color.Transparent, Color(0xE6000000))))
                 .padding(start = 48.dp, end = 48.dp, top = 60.dp, bottom = 32.dp)) {
             Text(item.name, color = Color.White, fontSize = 26.sp)
             if (live) {
                 epg.forEachIndexed { i, t -> Text(t, color = if (i == 0) Accent else Muted, fontSize = 16.sp) }
-                Text("↑↓ cambiar canal   ← lista   → audio y subtítulos", Modifier.padding(top = 8.dp), Muted, fontSize = 13.sp)
+                Text("↑↓ cambiar canal   ← lista   → favorito, audio y subtítulos", Modifier.padding(top = 8.dp), Muted, fontSize = 15.sp)
             } else {
                 Spacer(Modifier.height(10.dp))
                 Bar(if (dur > 0) pos.toFloat() / dur else 0f)
-                Text("${if (paused) "En pausa  " else ""}${time(pos)} / ${time(dur)}      ←→ avanzar   ↓ audio y subtítulos", Modifier.padding(top = 8.dp), Muted, fontSize = 14.sp)
+                Text("${if (paused) "En pausa  " else ""}${time(pos)} / ${time(dur)}      ←→ avanzar   ↓ favorito, audio y subtítulos", Modifier.padding(top = 8.dp), Muted, fontSize = 16.sp)
             }
         }
         if (panel == Panel.LIST) SidePanel(p.list.map { x -> Choice(x.name, x.key == item.key) { Core.play(p.list, x); panel = Panel.NONE } })
-        if (panel == Panel.TRACKS) SidePanel(tracks(player, ctx.resources) { panel = Panel.NONE })
+        if (panel == Panel.TRACKS) SidePanel(favorite(item) { panel = Panel.NONE } + tracks(player, ctx.resources) { panel = Panel.NONE })
     }
 }
+
+private fun favorite(x: Item, done: () -> Unit): List<Choice> = if (x.kind == Kind.EPISODE) emptyList()
+    else listOf(Choice(if (x.key in Core.favKeys) "★ Quitar de favoritos" else "☆ Añadir a favoritos", false) { Core.fav(x); done() })
 
 @androidx.annotation.OptIn(UnstableApi::class)
 private fun tracks(pl: ExoPlayer, res: android.content.res.Resources, done: () -> Unit): List<Choice> {

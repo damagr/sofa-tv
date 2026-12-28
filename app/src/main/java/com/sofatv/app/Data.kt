@@ -30,7 +30,8 @@ data class Cat(val kind: Kind, val id: String, val name: String, val lang: Strin
 
 /** [parent] es el id de la serie cuando se trata de un episodio. */
 data class Item(val kind: Kind, val id: String, val name: String, val img: String = "", val ext: String = "", val parent: String = "",
-    /** Género tal cual lo da el proveedor; solo viene al descargar. */ val genre: String = "") {
+    /** Género tal cual lo da el proveedor; solo viene al descargar. */ val genre: String = "",
+    /** Segundos Unix en que el proveedor lo añadió; solo viene al descargar. */ val added: Long = 0) {
     val key get() = "$kind:$id"
 }
 
@@ -40,19 +41,22 @@ data class MovieInfo(val plot: String, val genres: List<String>, val audio: Stri
 data class Season(val name: String, val episodes: List<Item>)
 data class SeriesInfo(val plot: String, val seasons: List<Season>)
 
-class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 3) {
+class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 4) {
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE cat(kind TEXT,id TEXT,name TEXT,lang TEXT,manual INTEGER,synced INTEGER DEFAULT 0,ord INTEGER,PRIMARY KEY(kind,id))")
-        db.execSQL("CREATE TABLE item(kind TEXT,id TEXT,cat TEXT,name TEXT,norm TEXT,img TEXT,ext TEXT,ord INTEGER,PRIMARY KEY(kind,cat,id)) WITHOUT ROWID")
+        db.execSQL("CREATE TABLE item(kind TEXT,id TEXT,cat TEXT,name TEXT,norm TEXT,img TEXT,ext TEXT,ord INTEGER,added INTEGER DEFAULT 0,PRIMARY KEY(kind,cat,id)) WITHOUT ROWID")
         db.execSQL("CREATE TABLE fav(kind TEXT,id TEXT,name TEXT,img TEXT,ext TEXT,parent TEXT,ts INTEGER,PRIMARY KEY(kind,id))")
         db.execSQL("CREATE TABLE hist(kind TEXT,id TEXT,name TEXT,img TEXT,ext TEXT,parent TEXT,pos INTEGER,dur INTEGER,ts INTEGER,PRIMARY KEY(kind,id))")
+        db.execSQL(ADDED)
         genres(db)
     }
+    private val ADDED get() = "CREATE INDEX item_added ON item(kind,added)"
 
     override fun onUpgrade(db: SQLiteDatabase, old: Int, new: Int) {
         if (old < 2) genres(db) else if (old < 3) db.execSQL("ALTER TABLE genre ADD COLUMN audio TEXT")
+        if (old < 4) { db.execSQL("ALTER TABLE item ADD COLUMN added INTEGER DEFAULT 0"); db.execSQL(ADDED) }
     }
 
     /** Aparte de item para que sobreviva a cada actualización del catálogo. */
@@ -142,10 +146,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 3) {
 
     private fun insert(list: List<Pair<String, Item>>, from: Int, seen: MutableSet<String>) = tx {
         list.forEach { (c, x) -> if (seen.add(c)) delete("item", "kind=? AND cat=?", arrayOf(x.kind.name, c)) }
-        compileStatement("INSERT OR REPLACE INTO item(kind,id,cat,name,norm,img,ext,ord) VALUES(?,?,?,?,?,?,?,?)").use { st ->
+        compileStatement("INSERT OR REPLACE INTO item(kind,id,cat,name,norm,img,ext,ord,added) VALUES(?,?,?,?,?,?,?,?,?)").use { st ->
             list.forEachIndexed { i, (cat, x) ->
                 st.bindString(1, x.kind.name); st.bindString(2, x.id); st.bindString(3, cat); st.bindString(4, x.name)
-                st.bindString(5, Lang.plain(x.name).lowercase()); st.bindString(6, x.img); st.bindString(7, x.ext); st.bindLong(8, (from + i).toLong())
+                st.bindString(5, Lang.plain(x.name).lowercase()); st.bindString(6, x.img); st.bindString(7, x.ext); st.bindLong(8, (from + i).toLong()); st.bindLong(9, x.added)
                 st.executeInsert()
                 if (x.genre.isNotEmpty()) execSQL("INSERT OR REPLACE INTO genre(kind,id,genres,audio) VALUES(?,?,?,'')", arrayOf(x.kind.name, x.id, Genre.pack(Genre.parse(x.genre))))
             }
@@ -160,6 +164,10 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 3) {
         }
         if (kind == Kind.SERIES) execSQL("DELETE FROM item WHERE kind='EPISODE' AND cat NOT IN (SELECT id FROM item WHERE kind='SERIES')")
     }
+
+    /** Lo último que ha añadido el proveedor. */
+    fun newest(kind: Kind, limit: Int) = query("SELECT kind,id,name,img,ext FROM item WHERE kind=? AND added>0 ORDER BY added DESC LIMIT ${limit * 3}", kind.name) { item(it, false) }
+        .distinctBy { it.id }.take(limit)
 
     fun items(kind: Kind, cat: String) =
         query("SELECT kind,id,name,img,ext FROM item WHERE kind=? AND cat=? ORDER BY ord", kind.name, cat) { item(it, false) }
@@ -295,14 +303,15 @@ class Xtream(val account: Account, first: String?) : Source {
                 val id = row[if (kind == Kind.SERIES) "series_id" else "stream_id"] ?: return@rows
                 val own = (row["category_ids"].orEmpty().split(",") + row["category_id"].orEmpty()).filter { it.isNotEmpty() }.toSet()
                 val x = Item(kind, id, row["name"].orEmpty().trim(), row[if (kind == Kind.SERIES) "cover" else "stream_icon"].orEmpty(),
-                    row["container_extension"].orEmpty(), genre = row["genre"].orEmpty().trim())
+                    row["container_extension"].orEmpty(), genre = row["genre"].orEmpty().trim(),
+                    added = if (kind == Kind.LIVE) 0 else row[if (kind == Kind.SERIES) "last_modified" else "added"]?.toLongOrNull() ?: 0)
                 if (own.isEmpty() || cat in own) add(cat, x) else everything = true
                 own.forEach { if (it != cat && it in wanted) add(it, x) }
             }
             if (everything) wanted + cat else setOf(cat)
         }
 
-    private val fields = setOf("category_id", "category_ids", "category_name", "series_id", "stream_id", "name", "cover", "stream_icon", "container_extension", "genre")
+    private val fields = setOf("category_id", "category_ids", "category_name", "series_id", "stream_id", "name", "cover", "stream_icon", "container_extension", "genre", "added", "last_modified")
 
     /** Lectura en streaming: las listas pueden pesar decenas de MB. */
     private fun rows(r: Reader, each: (Map<String, String>) -> Unit) {

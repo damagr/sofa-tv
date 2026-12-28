@@ -94,7 +94,10 @@ object Core {
     private fun newBrowse() = Kind.main.associateWith { k -> Browse(k).apply { byGenre = prefs.getBoolean("genre_$k", true) } }
 
     /** Foco: se recuerda al salir de una pantalla y se restaura al volver. */
-    var focused: String? = null
+    var focused by mutableStateOf<String?>(null)
+    /** Cambia al pedir una sección, aunque ya se esté en ella: se vuelve a dibujar desde arriba. */
+    var visit by mutableIntStateOf(0)
+        private set
     var restore: String? = null
     private val focusStack = ArrayList<String?>()
     private var playFocus: String? = null
@@ -112,6 +115,7 @@ object Core {
         }, android.content.IntentFilter(android.content.Intent.ACTION_DREAMING_STARTED).apply { addAction(android.content.Intent.ACTION_DREAMING_STOPPED) })
         prefs = ctx.getSharedPreferences("sofa", Context.MODE_PRIVATE)
         browse = newBrowse()
+        loadFavs()
         listFile = java.io.File(ctx.filesDir, "lista.m3u")
         extras = org.json.JSONArray(prefs.getString("extras", "[]")).let { a ->
             (0 until a.length()).map { a.getJSONObject(it) }.map { extra(it.getString("tag"), it.getString("name"), it.getString("url")) }
@@ -132,10 +136,17 @@ object Core {
         sync()
     }
 
-    private const val CATALOG = 3
+    private const val CATALOG = 4
     private fun list(links: List<String>) = M3uSource(links, listFile) { t -> scope.launch { syncText = t } }
     private fun extra(tag: String, name: String, url: String) = Extra(tag, name, url,
         M3uSource(listOf(url), java.io.File(listFile.parentFile, "lista-${tag.filter(Char::isDigit)}.m3u"), tag, name) { t -> scope.launch { syncText = t } })
+
+    // --- Favoritos ---
+    /** Categoría que reúne los favoritos de la sección. */
+    const val FAVS = "#fav"
+    var favKeys by mutableStateOf<Set<String>>(emptySet())
+        private set
+    private fun loadFavs() { favKeys = Kind.main.flatMap { db.favs(it) }.map { it.key }.toSet() }
 
     // --- Navegación ---
     fun open(s: Screen) { focusStack += focused; stack += s }
@@ -143,7 +154,7 @@ object Core {
     fun tab(t: Tab) {
         stopPlaying()
         prefs.edit { putString("tab", (if (t == Tab.PHONE || t == Tab.SETTINGS) Tab.HOME else t).name) }
-        focusStack.clear(); stack.clear(); stack += Screen.Main(t)
+        focusStack.clear(); stack.clear(); stack += Screen.Main(t); visit++
     }
     /** Devuelve false si ya no hay a dónde volver. */
     fun back(): Boolean {
@@ -163,6 +174,7 @@ object Core {
     }
     fun fav(x: Item) {
         message = if (db.toggleFav(x)) "Añadido a favoritos" else "Quitado de favoritos"
+        loadFavs()
         version++
     }
 
@@ -182,7 +194,7 @@ object Core {
         }
         val id = if (x is Xtream) a.user else "m3u:" + a.m3u.first()
         val old = prefs.getString("m3u", null)?.let { "m3u:" + it.substringBefore("\n") } ?: prefs.getString("user", null)
-        if (old != null && old != id) withContext(Dispatchers.IO) { db.wipe("") }
+        if (old != null && old != id) { withContext(Dispatchers.IO) { db.wipe("") }; loadFavs() }
         prefs.edit {
             if (x is Xtream) {
                 putString("hosts", a.hosts.joinToString("\n")); putString("host", x.host); putString("user", a.user); putString("pass", a.pass); remove("m3u")
@@ -215,6 +227,7 @@ object Core {
         syncJob?.cancelAndJoin()
         saveExtras(extras.filter { it.tag != tag })
         withContext(Dispatchers.IO) { db.wipe(tag); java.io.File(listFile.parentFile, "lista-${tag.filter(Char::isDigit)}.m3u").delete() }
+        loadFavs()
         browse = newBrowse()
         version++
         sync()
@@ -353,7 +366,7 @@ object Core {
 
     fun openCat(kind: Kind, id: String) {
         val b = browse.getValue(kind)
-        val genre = id.startsWith(Genre.PREFIX) && id != Genre.ALL // crece mientras se clasifica: se vuelve a leer
+        val genre = id == FAVS || id.startsWith(Genre.PREFIX) && id != Genre.ALL // crece mientras se clasifica: se vuelve a leer
         if (b.cat == id && (b.job?.isActive == true || b.items.isNotEmpty() && !genre)) return
         val quiet = b.cat == id && b.items.isNotEmpty()
         if (b.cat != id) b.grid = LazyGridState()
@@ -370,7 +383,7 @@ object Core {
     }
 
     /** Desde la base local; si aún no se ha descargado, la pide en el momento. */
-    fun load(kind: Kind, cat: String): List<Item> = if (cat == Genre.ALL) db.all(kind) else if (cat.startsWith(Genre.PREFIX)) db.byGenre(kind, cat.removePrefix(Genre.PREFIX)) else db.items(kind, cat).ifEmpty {
+    fun load(kind: Kind, cat: String): List<Item> = if (cat == FAVS) db.favs(kind) else if (cat == Genre.ALL) db.all(kind) else if (cat.startsWith(Genre.PREFIX)) db.byGenre(kind, cat.removePrefix(Genre.PREFIX)) else db.items(kind, cat).ifEmpty {
         // Se relee de la base porque ahí ya no hay ids repetidos, que romperían las listas.
         of(cat)?.let { x -> if (db.cats(kind).none { it.id == cat && it.synced }) store(x, kind, cat); db.items(kind, cat) } ?: emptyList()
     }

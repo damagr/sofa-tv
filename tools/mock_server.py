@@ -22,8 +22,8 @@ def items(k, cat):
     out = []
     for i in range(1, n + 1):
         ident, name = int(cat) * 1000 + i, f"{CATS[k][int(cat) - 1].split('|')[-1].strip()} {i}"
-        out.append({"num": i, "name": name, "category_id": cat, "series_id": ident, "cover": "", "genre": ["Action & Adventure", "Acción y aventura, Drama", "Comedia"][i % 3]} if k == "series" else
-                   {"num": i, "name": name, "stream_id": ident, "stream_icon": None, "category_id": cat, "container_extension": "mp4"})
+        out.append({"num": i, "name": name, "category_id": cat, "series_id": ident, "cover": "", "last_modified": str(1790000000 + i), "genre": ["Action & Adventure", "Acción y aventura, Drama", "Comedia"][i % 3]} if k == "series" else
+                   {"num": i, "name": name, "stream_id": ident, "stream_icon": None, "category_id": cat, "container_extension": "mp4", "added": str(1790000000 + i)})
     return out
 
 class H(BaseHTTPRequestHandler):
