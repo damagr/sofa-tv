@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer"><title>Sofá TV</title>
+<style>
+:root{color-scheme:dark;--bg:#0e1116;--p:#1b212b;--a:#ffb454;--m:#9aa5b4}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:#f1f3f6;font:16px system-ui,sans-serif;padding:0 16px calc(150px + env(safe-area-inset-bottom))}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--p);border:1px solid #2c3542;border-radius:12px;padding:12px;min-height:46px}
+input,textarea,select{width:100%;font-size:16px}
+button:active{background:var(--a);color:#000}
+button.on{border-color:var(--a);color:var(--a)}
+nav{display:flex;gap:8px;position:sticky;top:0;background:var(--bg);padding:12px 0;z-index:2}nav button{flex:1}
+.pad{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;max-width:330px;margin:22px auto;touch-action:manipulation;user-select:none}
+.pad button{height:84px;font-size:24px}.pad .ok{background:var(--a);color:#000;font-weight:600}
+.row{display:flex;gap:8px;margin:10px 0}.row>*{flex:1;min-width:0}
+.it{display:flex;align-items:center;gap:10px;padding:8px 0;border-bottom:1px solid #1f2630}
+.it img{width:46px;height:46px;object-fit:contain;background:var(--p);border-radius:8px;flex:none}
+.it span{flex:1;min-width:0;overflow-wrap:anywhere;font-size:15px}.it button{flex:none}
+small,.m{color:var(--m)}h3{margin:22px 0 8px}
+label.c{display:flex;gap:10px;align-items:center;padding:9px 0}label.c input{width:22px;height:22px;min-height:0;flex:none;accent-color:var(--a)}
+#now{position:fixed;left:0;right:0;bottom:0;background:#161b22;border-top:1px solid #2c3542;padding:10px 16px calc(10px + env(safe-area-inset-bottom))}
+#now input{padding:0;min-height:24px;accent-color:var(--a)}#now .row{margin:6px 0 0}#now button{padding:8px 4px}
+#nn{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#msg{position:fixed;top:12px;left:16px;right:16px;background:var(--a);color:#000;border-radius:12px;padding:12px;z-index:5}
+</style></head><body>
+<div id="msg" role="status" hidden></div>
+<nav><button data-t="mando">Mando</button><button data-t="ver">Qué ver</button><button data-t="conf">Ajustes</button></nav>
+
+<section id="mando">
+  <input id="txt" placeholder="Escribe aquí y saldrá en la tele" autocomplete="off" autocapitalize="off" aria-label="Texto para la tele">
+  <div class="pad">
+    <button data-k="back" aria-label="Atrás">↩</button><button data-k="up" aria-label="Arriba">▲</button><button data-k="home" aria-label="Inicio">⌂</button>
+    <button data-k="left" aria-label="Izquierda">◀</button><button data-k="ok" class="ok">OK</button><button data-k="right" aria-label="Derecha">▶</button>
+    <span></span><button data-k="down" aria-label="Abajo">▼</button><button data-k="menu" aria-label="Menú">≡</button>
+  </div>
+</section>
+
+<section id="ver" hidden>
+  <input id="q" type="search" placeholder="Buscar canal, película o serie" autocomplete="off" aria-label="Buscar">
+  <div id="explore"><div class="row" id="kinds"></div><select id="cat" aria-label="Categoría"></select></div>
+  <div id="list"></div>
+</section>
+
+<section id="conf" hidden>
+  <h3>Cuenta</h3>
+  <p class="m">Pega el mensaje completo de tu proveedor: usuario, contraseña y servidores.</p>
+  <textarea id="acc" rows="6" aria-label="Datos de la cuenta" placeholder="Username: …&#10;Password: …&#10;HOST 1 : http://…"></textarea>
+  <div class="row"><button id="login">Conectar la tele</button></div>
+  <h3>Idiomas</h3><div class="row" id="lk"></div><div id="langs"></div>
+  <div class="row"><button id="savel">Guardar idiomas</button></div>
+  <h3>Categorías sueltas</h3><p class="m">Corrige aquí lo que el filtro de idiomas no acierte.</p>
+  <input id="cf" type="search" placeholder="Filtrar categorías" aria-label="Filtrar categorías"><div id="cats"></div>
+</section>
+
+<div id="now" hidden><div id="nn"></div><div id="vod"><input id="seek" type="range" min="0" aria-label="Posición"><small id="tt"></small></div>
+  <div class="row"><button data-p="prev" aria-label="Anterior">⏮</button><button data-p="seek" data-v="-30000" class="v">−30 s</button><button data-p="toggle" aria-label="Pausar o reanudar">⏯</button><button data-p="seek" data-v="30000" class="v">+30 s</button><button data-p="next" aria-label="Siguiente">⏭</button><button data-p="stop" aria-label="Parar">⏹</button></div></div>
+
+<script>
+const $=i=>document.getElementById(i), K={LIVE:'TV',MOVIE:'Películas',SERIES:'Series'}, store={get:k=>{try{return localStorage.getItem(k)}catch{return null}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+const key=location.hash.slice(1)||store.get('k')||''; store.set('k',key);
+let mt; const msg=t=>{$('msg').textContent=t;$('msg').hidden=false;clearTimeout(mt);mt=setTimeout(()=>$('msg').hidden=true,3500)};
+async function api(p,body){
+  let r; try{r=await fetch('/api/'+p,{method:body?'POST':'GET',headers:{'X-Key':key},body:body&&JSON.stringify(body)})}catch{throw Error('No encuentro la tele. ¿Está la app abierta?')}
+  const j=await r.json(); if(!r.ok)throw Error(j.error||'Error'); return j}
+const run=f=>async(...a)=>{try{return await f(...a)}catch(e){msg(e.message)}};
+const el=(t,p={},...c)=>{const e=Object.assign(document.createElement(t),p);e.append(...c);return e};
+const qs=o=>new URLSearchParams(o);
+
+function tab(t){for(const s of ['mando','ver','conf'])$(s).hidden=s!==t;document.querySelectorAll('nav button').forEach(b=>b.classList.toggle('on',b.dataset.t===t));store.set('t',t);if(t==='ver')explore();if(t==='conf')conf()}
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>tab(b.dataset.t));
+document.querySelectorAll('[data-k]').forEach(b=>b.onclick=run(()=>{navigator.vibrate&&navigator.vibrate(15);return api('key',{key:b.dataset.k})}));
+let tt; $('txt').oninput=()=>{clearTimeout(tt);tt=setTimeout(run(()=>api('text',{text:$('txt').value})),250)};
+
+let kind=store.get('kind')||'LIVE', seq=0;
+function chips(box,cur,cb){box.replaceChildren(...Object.entries(K).map(([k,n])=>el('button',{textContent:n,className:k===cur?'on':'',onclick:()=>cb(k)})))}
+const explore=run(async()=>{chips($('kinds'),kind,k=>{kind=k;store.set('kind',k);explore()});
+  const c=await api('cats?'+qs({kind}));
+  $('cat').replaceChildren(el('option',{value:'fav',textContent:'★ Favoritos'}),...c.map(x=>el('option',{value:x.id,textContent:x.name})));
+  const s=store.get('cat'+kind); if(s&&c.some(x=>x.id===s))$('cat').value=s; else if(c[0])$('cat').value=c[0].id; await items()});
+const items=run(async()=>{const n=++seq,cat=$('cat').value;store.set('cat'+kind,cat);$('list').textContent='Cargando…';
+  try{const l=await api('items?'+qs({kind,cat}));if(n===seq)show(l,cat)}catch(e){if(n===seq)$('list').textContent=e.message}});
+$('cat').onchange=items;
+let st; $('q').oninput=()=>{clearTimeout(st);st=setTimeout(run(async()=>{const q=$('q').value.trim();$('explore').hidden=!!q;if(!q)return explore();const n=++seq,l=await api('search?'+qs({q}));if(n===seq)show(l,'')}),300)};
+function show(l,cat,from=0){
+  if(!from)$('list').replaceChildren(...(l.length?[]:[el('p',{className:'m',textContent:'No hay nada aquí'})]));
+  for(const x of l.slice(from,from+100)){
+    const img=el('img',{alt:'',loading:'lazy'}); if(/^https?:/.test(x.img))img.src=x.img; img.onerror=()=>img.removeAttribute('src');
+    const b=x.kind==='SERIES'?el('button',{textContent:'Episodios',onclick:run(()=>series(x))}):el('button',{textContent:'▶ Tele',onclick:run(async()=>{await api('play',{kind:x.kind,id:x.id,cat});poll()})});
+    $('list').append(el('div',{className:'it'},img,el('span',{textContent:x.name}),el('button',{textContent:'★',ariaLabel:'Favorito',onclick:run(async()=>{await api('fav',{kind:x.kind,id:x.id});msg('Favorito cambiado')})}),b))}
+  if(l.length>from+100){const more=el('button',{textContent:'Mostrar más',onclick:()=>{more.remove();show(l,cat,from+100)}});$('list').append(more)}}
+async function series(x){$('list').textContent='Cargando episodios…';const s=await api('series?'+qs({id:x.id}));
+  $('list').replaceChildren(el('button',{textContent:'← Volver',onclick:()=>$('q').value?$('q').oninput():items()}),el('h3',{textContent:x.name}),
+    ...s.map((t,i)=>el('details',{open:i===0},el('summary',{textContent:t.name}),...t.episodes.map(e=>el('div',{className:'it'},el('span',{textContent:e.name.replace(x.name+' · ','')}),el('button',{textContent:'▶ Tele',onclick:run(()=>api('play',{kind:'EPISODE',id:e.id,series:x.id}))}))))))}
+
+let L={},lk='LIVE',C=[];
+const conf=run(async()=>{L=await api('langs');drawL();await loadC()});
+function drawL(){chips($('lk'),lk,k=>{lk=k;drawL();run(loadC)()});
+  $('langs').replaceChildren(...L[lk].map(l=>{const i=el('input',{type:'checkbox',checked:l.on,onchange:()=>l.on=i.checked});return el('label',{className:'c'},i,`${l.name} `,el('small',{textContent:l.count}))}))}
+$('savel').onclick=run(async()=>{await api('langs',Object.fromEntries(Object.keys(K).map(k=>[k,L[k].filter(l=>l.on).map(l=>l.code)])));msg('Guardado. La tele está actualizando el catálogo.');await loadC()});
+async function loadC(){const k=lk,c=await api('cats?'+qs({kind:k,all:1}));if(k===lk){C=c;drawC()}}
+function drawC(){const k=lk,f=$('cf').value.toLowerCase();$('cats').replaceChildren(...C.filter(c=>c.name.toLowerCase().includes(f)).slice(0,300).map(c=>{const i=el('input',{type:'checkbox',checked:c.on,onchange:run(async()=>{c.on=i.checked;await api('cat',{kind:k,id:c.id,on:i.checked})})});return el('label',{className:'c'},i,c.name+' ',el('small',{textContent:c.lang}))}))}
+$('cf').oninput=drawC;
+$('login').onclick=run(async()=>{msg('Conectando…');await api('login',{text:$('acc').value});$('acc').value='';msg('Conectado. Ahora elige los idiomas.');for(let i=0;i<20;i++){await new Promise(r=>setTimeout(r,1000));await conf();if(Object.values(L).some(x=>x.length))break}});
+
+const f=ms=>{const s=Math.floor(ms/1000),p=n=>String(n).padStart(2,'0');return (s>=3600?Math.floor(s/3600)+':'+p(Math.floor(s/60)%60):Math.floor(s/60))+':'+p(s%60)};
+let drag=false,first=true;
+async function poll(){try{const s=await api('state'),n=s.now;$('now').hidden=!n;
+  if(n){$('nn').textContent=n.name;$('vod').hidden=n.live;document.querySelectorAll('.v').forEach(b=>b.hidden=n.live);if(!drag){$('seek').max=n.dur;$('seek').value=n.pos}$('tt').textContent=(n.paused?'En pausa · ':'')+f(n.pos)+' / '+f(n.dur)}
+  if(first){first=false;tab(s.logged?(store.get('t')||'mando'):'conf')}}catch(e){$('now').hidden=true;if(first){first=false;tab('mando');msg(e.message)}}}
+$('seek').oninput=()=>drag=true;$('seek').onchange=run(async()=>{drag=false;await api('player',{action:'to',value:+$('seek').value})});
+document.querySelectorAll('[data-p]').forEach(b=>b.onclick=run(async()=>{await api('player',{action:b.dataset.p,value:+(b.dataset.v||0)});poll()}));
+poll();setInterval(()=>{if(!document.hidden)poll()},2000);
+</script></body></html>
