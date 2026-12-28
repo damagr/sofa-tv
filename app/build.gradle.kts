@@ -10,8 +10,8 @@ android {
         applicationId = "com.sofatv.app" + (findProperty("suffix") ?: "") // -Psuffix=.prueba instala una copia aparte
         minSdk = 25 // Fire OS 6
         targetSdk = 36
-        versionCode = 8
-        versionName = "0.7"
+        versionCode = 10
+        versionName = "0.7.2"
     }
     buildTypes {
         release {

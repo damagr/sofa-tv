@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
@@ -104,6 +106,9 @@ object Core {
     fun init(ctx: Context) {
         db = Db(ctx)
         power = ctx.getSystemService(android.os.PowerManager::class.java)
+        ctx.registerReceiver(object : android.content.BroadcastReceiver() {
+            override fun onReceive(c: Context, i: android.content.Intent) { dreaming = i.action == android.content.Intent.ACTION_DREAMING_STARTED }
+        }, android.content.IntentFilter(android.content.Intent.ACTION_DREAMING_STARTED).apply { addAction(android.content.Intent.ACTION_DREAMING_STOPPED) })
         prefs = ctx.getSharedPreferences("sofa", Context.MODE_PRIVATE)
         browse = newBrowse()
         listFile = java.io.File(ctx.filesDir, "lista.m3u")
@@ -302,18 +307,20 @@ object Core {
     // --- Temáticas de las películas ---
     @Volatile var visible = false
     private lateinit var power: android.os.PowerManager
-    /** Con la app a la vista y sin reproducir, o con el aparato en reposo; nunca mientras se usa otra app. */
-    private fun mayClassify() = if (visible) playing == null else !power.isInteractive
+    /** El salvapantallas tapa la app, pero para el sistema el aparato sigue en uso. */
+    @Volatile private var dreaming = false
+    /** Con la app a la vista y sin reproducir, con salvapantallas o en reposo; nunca mientras se usa otra app. */
+    private fun mayClassify() = if (visible) playing == null else dreaming || !power.isInteractive
     private var classifyJob: Job? = null
 
     /**
-     * Xtream solo da el género en la ficha de cada película, así que se piden de una en una y despacio
-     * (con un segundo de pausa, nunca mientras se ve algo) para no cargar al proveedor. Lo consultado se guarda.
+     * Xtream solo da el género en la ficha de cada película, así que se piden de tres en tres,
+     * nunca mientras se ve algo. Al primer fallo pasa a una por vez y con pausa, por si el servidor va cargado. Lo consultado se guarda.
      */
     private fun classify() {
         if (classifyJob?.isActive == true || api !is Xtream) return
         classifyJob = scope.launch {
-            val skip = HashSet<String>(); var errors = 0; var n = 0
+            val skip = HashSet<String>(); var errors = 0; var n = 0; var slow = false
             suspend fun report() {
                 val (done, total) = withContext(Dispatchers.IO) { db.movieGenreProgress() }
                 genreText = if (done < total) "Películas clasificadas: $done de $total" else ""
@@ -323,15 +330,18 @@ object Core {
             while (errors < 5) {
                 val batch = withContext(Dispatchers.IO) { db.moviesWithoutGenre(50 + skip.size) }.filter { it.id !in skip }
                 if (batch.isEmpty()) break
-                for (x in batch) {
+                for (group in batch.chunked(if (slow) 1 else 3)) {
                     while (!mayClassify()) delay(3000)
                     val src = api as? Xtream ?: return@launch
-                    val ok = withContext(Dispatchers.IO) {
-                        try { val i = src.movie(x); if (src === api) db.saveInfo(x, i); true }
-                        catch (e: java.io.IOException) { false }
-                    }
-                    if (ok) { errors = 0; if (++n % 25 == 0) report() } else { skip += x.id; if (++errors >= 5) break }
-                    delay(if (ok) 1000 else 10_000)
+                    val bad = group.map { x -> async(Dispatchers.IO) {
+                        try { val i = src.movie(x); if (src === api) db.saveInfo(x, i); null }
+                        catch (e: java.io.IOException) { x.id }
+                    } }.awaitAll().filterNotNull()
+                    val before = n / 75
+                    n += group.size - bad.size
+                    if (n / 75 != before) report()
+                    if (bad.isEmpty()) { errors = 0; if (slow) delay(1000) }
+                    else { skip += bad; if (++errors >= 5) break; delay(10_000); if (!slow) { slow = true; break } }
                 }
             }
             report()
