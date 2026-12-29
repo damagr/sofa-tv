@@ -498,11 +498,13 @@ private fun PhoneTab() = Row(Modifier.fillMaxSize().padding(Edge), Arrangement.s
 @Composable
 private fun SettingsTab() {
     val act = LocalContext.current as MainActivity
+    val scope = rememberCoroutineScope()
+    var netText by remember { mutableStateOf<String?>(null) }
+    var checkingNet by remember { mutableStateOf(false) }
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = Edge, vertical = 10.dp).widthIn(max = 520.dp), Arrangement.spacedBy(10.dp)) {
         Btn("Idiomas de TV, películas y series", Modifier.fillMaxWidth(), fkey = "set:langs") { Core.open(Screen.Langs) }
         Btn("Elegir qué canales se ven (TDT y otros)", Modifier.fillMaxWidth(), fkey = "set:groups") { Core.open(Screen.Groups) }
         Btn("Actualizar el catálogo ahora", Modifier.fillMaxWidth()) { Core.sync(true) }
-        val scope = rememberCoroutineScope()
         if (Core.extras.none { it.url == Core.TDT }) Btn("Añadir la TDT en abierto", Modifier.fillMaxWidth()) {
             Core.message = "Añadiendo la TDT…"
             scope.launch { Core.message = try { Core.addList("TDT", Core.TDT); "TDT añadida: está en la sección TV" } catch (e: java.io.IOException) { e.message } }
@@ -510,9 +512,20 @@ private fun SettingsTab() {
         Btn("Listas añadidas", Modifier.fillMaxWidth(), fkey = "set:lists") { Core.open(Screen.Lists) }
         Btn("Cambiar de cuenta", Modifier.fillMaxWidth(), fkey = "set:login") { Core.open(Screen.Login) }
         if (!Core.phone) Btn("Desvincular los móviles", Modifier.fillMaxWidth()) { Core.newToken(); act.updateUrl(); Core.message = "Hay que volver a escanear el QR" }
+        Btn(if (checkingNet) "Consultando IP…" else "Ver mi IP y conexión", Modifier.fillMaxWidth(), fkey = "set:ip") {
+            if (!checkingNet) {
+                checkingNet = true; netText = null
+                scope.launch {
+                    netText = try { withContext(Dispatchers.IO) { netInfo() } } catch (e: java.io.IOException) { "No se pudo consultar: ${e.message}" }
+                    checkingNet = false
+                }
+            }
+        }
+        netText?.let { Text(it, color = Muted, fontSize = 16.sp, lineHeight = 24.sp) }
         val version = remember { Updater.current(act) }
         Btn("Buscar actualizaciones", Modifier.fillMaxWidth(), fkey = "set:update") { Core.checkUpdate(act.applicationContext, asked = true) }
         Text("Versión $version", color = Muted, fontSize = 16.sp)
+        Remote.ip()?.let { Text("IP local: $it", color = Muted, fontSize = 16.sp) }
         Core.api?.let { Text("Origen: ${(listOf(it.label) + Core.extras.map { e -> e.name }).joinToString()}", color = Muted, fontSize = 16.sp) }
     }
 }

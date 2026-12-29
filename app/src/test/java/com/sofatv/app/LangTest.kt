@@ -75,6 +75,15 @@ class LangTest {
         assert(a.id != b.id)
     }
 
+    @Test fun streamOriginFromServerInfo() {
+        assertEquals("http://ipp.1921681.lol:8880", streamOrigin("ipp.1921681.lol", "8880", "25463", "http"))
+        assertEquals("https://tv.example:443", streamOrigin("https://tv.example", "80", "443", "https"))
+        assertEquals("http://tv.example:8080", streamOrigin("http://tv.example:8080", "", "", ""))
+        assertEquals("http://tv.example", streamOrigin("tv.example", "", "", ""))
+        assertNull(streamOrigin("", "8880", "443", "http"))
+        assertNull(streamOrigin("tv.example", "99999", "", "http"))
+    }
+
     @Test fun mostInformativeError() {
         val dns = java.io.IOException(java.net.UnknownHostException("x")); val slow = java.net.SocketTimeoutException("timeout")
         assertEquals(slow, NetError.worst(NetError.worst(null, slow), dns))

@@ -32,6 +32,7 @@ Después, la app avisa de las versiones nuevas al abrirse. El sistema pide confi
 - La cuenta y las listas se guardan solo en el aparato.
 - La página del móvil la sirve la propia tele en la red local y exige la clave del QR. Va por HTTP sin cifrar: úsala solo en una red de confianza.
 - La app se conecta con tu proveedor, con las listas e imágenes que estas indiquen y, para buscar actualizaciones, con GitHub.
+- El botón «Ver mi IP y conexión» de Ajustes consulta `ipinfo.io` (o `api.ipify.org` si falla) solo al pulsarlo; no envía credenciales.
 
 ## Desarrollo
 
@@ -42,4 +43,4 @@ Al subir a `master` un `versionName` nuevo (con su `versionCode`), GitHub compil
 
 ## Licencia
 
-[MIT](LICENSE)
+[MIT](LICENSE). Incluye FFmpeg 6.0 (LGPL) compilado para decodificar audio MP1/2/3, AC3, EAC3, DTS, AAC, FLAC, Opus, Vorbis, ALAC, TrueHD/MLP, PCM y AMR.

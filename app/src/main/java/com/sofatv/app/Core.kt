@@ -139,6 +139,7 @@ object Core {
         api = when {
             m3u != null -> list(m3u.split("\n"))
             user != null -> Xtream(Account(prefs.getString("hosts", "")!!.split("\n"), user, prefs.getString("pass", "")!!), prefs.getString("host", null))
+                .also { it.loadStreamHosts(prefs.getString("streamHosts", null)) }
             else -> { stack += Screen.Login; return }
         }
         // Al cambiar la detección de idiomas o la forma de descargar hay que rehacer el catálogo.
@@ -282,6 +283,8 @@ object Core {
         syncJob = scope.launch {
             prev?.cancelAndJoin()
             try {
+                // Al restaurar una cuenta guardada no se pasa por login: hay que leer server_info una vez.
+                if (x is Xtream && x.needsServerInfo) withContext(Dispatchers.IO) { runCatching { x.check() } }
                 val old = System.currentTimeMillis() - prefs.getLong("synced", 0) > 24 * 3600_000L && !saveData()
                 val all = force || old || withContext(Dispatchers.IO) { Kind.main.all { db.cats(it).isEmpty() } }
                 val refresh = if (all) sources else listOfNotNull(only)

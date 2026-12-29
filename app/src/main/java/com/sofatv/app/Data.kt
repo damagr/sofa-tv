@@ -221,6 +221,32 @@ class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sofa.db", null, 4) {
     }
 }
 
+/** IP pública y operador con los servicios que usa «Ver mi IP»; solo se llama a petición del usuario. */
+fun netInfo(): String {
+    val client = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(7, TimeUnit.SECONDS).callTimeout(9, TimeUnit.SECONDS).build()
+    try {
+        val req = Request.Builder().url("https://ipinfo.io/json").header("Accept", "application/json").build()
+        client.newCall(req).execute().use { r ->
+            if (r.isSuccessful) {
+                val o = JSONObject(r.body.string())
+                val ip = o.optString("ip").trim()
+                val org = o.optString("org").trim()
+                val place = listOf(o.optString("city").trim(), o.optString("country").trim()).filter { it.isNotEmpty() && it != "null" }.joinToString(", ")
+                if (ip.isNotEmpty() && ip != "null")
+                    return "IP pública: " + listOf(ip, org, place).filter { it.isNotEmpty() && it != "null" }.joinToString(" · ")
+            }
+        }
+    } catch (_: Exception) {}
+    try {
+        val req = Request.Builder().url("https://api.ipify.org").build()
+        client.newCall(req).execute().use { r ->
+            val ip = r.body.string().trim()
+            if (r.isSuccessful && ip.isNotEmpty()) return "IP pública: $ip (sin datos del operador)"
+        }
+    } catch (_: Exception) {}
+    throw IOException("no se pudo consultar la IP")
+}
+
 /** De los fallos de varios servidores, el que más dice: un nombre que no existe solo cuenta si no hay otra cosa. */
 object NetError {
     fun isDns(e: Throwable) = generateSequence(e) { it.cause }.any { it is java.net.UnknownHostException }
@@ -262,16 +288,42 @@ interface Source {
     fun urls(x: Item): List<String>
 }
 
+/** Origen para los enlaces de vídeo que declara el panel en `server_info` (como hace IPTV Smarters). */
+internal fun streamOrigin(url: String, port: String, httpsPort: String, protocol: String): String? {
+    val raw = url.trim()
+    val withoutScheme = raw.substringAfter("://")
+    val hostPort = withoutScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+    val host = if (hostPort.startsWith("[")) hostPort.substringBefore(']') + "]" else hostPort.substringBefore(':')
+    if (host.isEmpty()) return null
+    val portInUrl = hostPort.removePrefix(host).removePrefix(":").toIntOrNull()
+    val scheme = when (protocol.trim().lowercase()) {
+        "https" -> "https"
+        "http" -> "http"
+        else -> if (raw.startsWith("https://", true)) "https" else "http"
+    }
+    val chosen = (if (scheme == "https") httpsPort else port).trim().toIntOrNull() ?: portInUrl
+    if (chosen != null && chosen !in 1..65535) return null
+    return scheme + "://" + host + (chosen?.let { ":$it" } ?: "")
+}
+
 class Xtream(val account: Account, first: String?) : Source {
     override val label get() = host
     @Volatile var host: String = first?.takeIf { it in account.hosts } ?: account.hosts.first()
         private set
     /** El host que funciona primero, luego el resto. */
     val hosts get() = listOf(host) + account.hosts.filter { it != host }
+    /** Origen de los enlaces de vídeo según `server_info`; vacío para usar el de la API. */
+    @Volatile private var streamHosts: List<String> = emptyList()
+    @Volatile private var serverInfoLoaded = false
+    val needsServerInfo get() = !serverInfoLoaded
+    fun loadStreamHosts(saved: String?) {
+        val l = saved.orEmpty().split("\n").filter { it.isNotBlank() }
+        if (l.isNotEmpty()) { streamHosts = l; serverInfoLoaded = true }
+    }
 
     private fun <T> call(action: String?, vararg params: Pair<String, String>, read: (Reader) -> T): T {
         var last: Exception? = null
-        for (h in hosts) {
+        for (h in (hosts + streamHosts).distinct()) {
             try {
                 val url = "$h/player_api.php".toHttpUrl().newBuilder()
                     .addQueryParameter("username", account.user).addQueryParameter("password", account.pass)
@@ -288,8 +340,15 @@ class Xtream(val account: Account, first: String?) : Source {
     }
 
     override fun check() = call(null) { r ->
-        val u = JSONObject(r.readText()).getJSONObject("user_info")
+        val o = JSONObject(r.readText())
+        val u = o.getJSONObject("user_info")
         if (u.optString("auth") != "1" || u.optString("status", "Active").let { it.isNotEmpty() && it != "Active" && it != "null" }) throw AuthException()
+        val si = o.optJSONObject("server_info")
+        streamHosts = listOfNotNull(si?.let { streamOrigin(it.text("url"), it.text("port"), it.text("https_port"), it.text("server_protocol")) })
+        serverInfoLoaded = true
+        Core.prefs.edit().putString("streamHosts", streamHosts.joinToString("\n")).apply()
+        android.util.Log.i("SofaTV", "Origen de vídeo del panel: ${streamHosts.firstOrNull() ?: "(el de la API)"}")
+        Unit
     }
 
     override fun categories(kind: Kind): List<Pair<String, String>> = call(kind.cats) { r ->
@@ -380,10 +439,11 @@ class Xtream(val account: Account, first: String?) : Source {
     }
 
     /** Todas las direcciones posibles, por orden de preferencia. */
-    override fun urls(x: Item): List<String> = hosts.flatMap { h ->
+    override fun urls(x: Item): List<String> = (streamHosts + hosts).distinct().flatMap { h ->
+        val base = runCatching { h.toHttpUrl() }.getOrNull() ?: return@flatMap emptyList()
         val exts = if (x.kind == Kind.LIVE) listOf("ts", "m3u8") else listOf(x.ext.ifEmpty { "mp4" })
         exts.map { ext ->
-            h.toHttpUrl().newBuilder().addPathSegment(x.kind.path).addPathSegment(account.user).addPathSegment(account.pass)
+            base.newBuilder().addPathSegment(x.kind.path).addPathSegment(account.user).addPathSegment(account.pass)
                 .addPathSegment("${x.id}.$ext").build().toString()
         }
     }

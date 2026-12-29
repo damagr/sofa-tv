@@ -1,6 +1,7 @@
 package com.sofatv.app
 
 import android.content.pm.ActivityInfo
+import android.util.Log
 import android.view.KeyEvent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -40,6 +41,7 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -53,7 +55,10 @@ import kotlinx.coroutines.withContext
 @androidx.annotation.OptIn(UnstableApi::class)
 private object FastFail : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long =
-        if (generateSequence(info.exception as Throwable?) { it.cause }.any { it is HttpDataSource.InvalidResponseCodeException || it is java.net.SocketTimeoutException }) C.TIME_UNSET
+        if (generateSequence(info.exception as Throwable?) { it.cause }.any {
+                it is HttpDataSource.InvalidResponseCodeException || it is java.net.SocketTimeoutException ||
+                    it is java.net.ConnectException || it is java.net.UnknownHostException
+            }) C.TIME_UNSET
         else super.getRetryDelayMsFor(info)
 }
 
@@ -65,6 +70,14 @@ private data class Choice(val label: String, val selected: Boolean, val apply: (
 private fun time(ms: Long): String {
     val s = ms.coerceAtLeast(0) / 1000
     return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60)
+}
+
+/** Host y último tramo sin usuario, contraseña ni token, para mensajes y logs. */
+private fun safeUrl(u: String): String {
+    val clean = u.substringBefore('?').substringBefore('#')
+    val hostPort = clean.substringAfter("://", "").substringBefore('/').substringAfterLast('@')
+    if (hostPort.isEmpty()) return "enlace"
+    return clean.substringBefore("://") + "://" + hostPort + "/…/" + clean.trimEnd('/').substringAfterLast('/')
 }
 
 @androidx.annotation.OptIn(UnstableApi::class)
@@ -88,24 +101,29 @@ fun PlayerScreen(p: Playing) {
     var attempt by remember(item.key) { mutableIntStateOf(0) }
     var waits by remember(item.key) { mutableIntStateOf(0) }
     val failure = remember(item.key) { arrayOfNulls<PlaybackException>(1) }
+    val failureUrl = remember(item.key) { arrayOf("") }
     /** Devuelve null si va a reintentar, o el mensaje definitivo. */
     val latestRetry = rememberUpdatedState<(PlaybackException) -> String?> { e ->
+        val where = safeUrl(urls.getOrNull(attempt).orEmpty())
+        val root = generateSequence(e as Throwable?) { it.cause }.lastOrNull()
+        Log.w("SofaTV", "Fallo $where (${attempt + 1}/${urls.size}): ${e.errorCodeName} · ${root?.javaClass?.simpleName}: ${root?.message.orEmpty()}", e)
         val http = generateSequence(e as Throwable?) { it.cause }.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
         val worst = NetError.worst(failure[0], e) as PlaybackException?
+        if (worst !== failure[0] || failureUrl[0].isEmpty()) failureUrl[0] = where
         failure[0] = worst
         when {
             // Al cambiar de canal el proveedor tarda en liberar la conexión anterior: un reintento con pausa.
             http in REFUSED && waits == 0 -> { waits = 1; null }
-            http in REFUSED -> "El proveedor rechaza la conexión ($http). Suele pasar si la cuenta ya se usa en otro dispositivo o app."
             attempt < urls.lastIndex -> { attempt++; null }
             else -> {
                 // Manda el fallo más informativo de todos los servidores probados, no el del último.
                 val c = generateSequence(worst as Throwable?) { it.cause }
                 val code = c.filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+                val at = failureUrl[0].ifEmpty { where }
                 when {
-                    code != null -> "El servidor de vídeo respondió con el error $code"
+                    code != null -> "El servidor de vídeo respondió con el error $code ($at)"
                     c.any { it is java.io.IOException && it !is HttpDataSource.HttpDataSourceException } || worst?.errorCode in NETWORK ->
-                        "No se puede reproducir: " + NetError.text(worst!!)
+                        "No se puede reproducir: " + NetError.text(worst!!) + " ($at)"
                     else -> "No se puede reproducir este formato (${worst?.errorCodeName})"
                 }
             }
@@ -122,7 +140,8 @@ fun PlayerScreen(p: Playing) {
 
     val player = remember {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(8000).setReadTimeoutMs(10000)
-        ExoPlayer.Builder(ctx).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http).setLoadErrorHandlingPolicy(FastFail))
+        val renderers = DefaultRenderersFactory(ctx).setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+        ExoPlayer.Builder(ctx).setRenderersFactory(renderers).setMediaSourceFactory(DefaultMediaSourceFactory(ctx).setDataSourceFactory(http).setLoadErrorHandlingPolicy(FastFail))
             .setSeekBackIncrementMs(10_000).setSeekForwardIncrementMs(10_000)
             .apply { if (Core.phone) setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true).setHandleAudioBecomingNoisy(true) }
             .build()
@@ -170,10 +189,11 @@ fun PlayerScreen(p: Playing) {
         for (s in 60 downTo 1) { closing = s; delay(1000) }
         Core.stopPlaying(); Core.message = "Cerrado: ${current.item.name} no se puede reproducir"
     }
-    fun again() { failure[0] = null; attempt = 0; waits = 0; buffering = true; error = null; retry++ }
+    fun again() { failure[0] = null; failureUrl[0] = ""; attempt = 0; waits = 0; buffering = true; error = null; retry++ }
     LaunchedEffect(item.key, attempt, waits, retry) {
         val url = urls.getOrNull(attempt) ?: run { error = "Este contenido ya no está en el catálogo"; return@LaunchedEffect }
         if (waits > 0) delay(3000)
+        Log.i("SofaTV", "Reproduciendo ${safeUrl(url)} (${attempt + 1}/${urls.size})")
         val carry = if (player.currentMediaItem?.mediaId == item.key) player.currentPosition else 0L
         player.stop() // una sola conexión a la vez
         val start = if (live) 0 else maxOf(carry, withContext(Dispatchers.IO) { Core.db.progress(item)?.pos ?: 0L })
