@@ -355,7 +355,34 @@ class Xtream(val account: Account, first: String?) : Source {
         buildList { rows(r) { row -> row["category_id"]?.takeIf { it.isNotEmpty() }?.let { add(it to row["category_name"].orEmpty()) } } }
     }
 
-    override fun fetch(kind: Kind, cat: String, wanted: Set<String>, add: (String, Item) -> Unit): Set<String> =
+    override fun fetch(kind: Kind, cat: String, wanted: Set<String>, add: (String, Item) -> Unit): Set<String> {
+        // Como IPTV Smarters: una sola petición sin category_id y reparto local por categoría.
+        val ownCats = wanted.filter { Tag.of(it).isEmpty() }.toSet() + cat
+        val bulk = runCatching { fetchBulk(kind, ownCats, add) }.getOrNull()
+        if (bulk != null) return bulk
+        return fetchOne(kind, cat, ownCats, add) // respaldo para paneles que exigen category_id
+    }
+
+    /** Devuelve null si el panel no da las categorías de cada fila o no devuelve nada. */
+    private fun fetchBulk(kind: Kind, wanted: Set<String>, add: (String, Item) -> Unit): Set<String>? {
+        var count = 0
+        var missing = false
+        return call(kind.list) { r ->
+            rows(r) { row ->
+                val id = row[if (kind == Kind.SERIES) "series_id" else "stream_id"] ?: return@rows
+                val own = (row["category_ids"].orEmpty().split(",") + row["category_id"].orEmpty()).filter { it.isNotEmpty() }.toSet()
+                if (own.isEmpty()) { missing = true; return@rows }
+                count++
+                val x = Item(kind, id, row["name"].orEmpty().trim(), row[if (kind == Kind.SERIES) "cover" else "stream_icon"].orEmpty(),
+                    row["container_extension"].orEmpty(), genre = row["genre"].orEmpty().trim(),
+                    added = if (kind == Kind.LIVE) 0 else row[if (kind == Kind.SERIES) "last_modified" else "added"]?.toLongOrNull() ?: 0)
+                own.forEach { if (it in wanted) add(it, x) }
+            }
+            if (count == 0 || missing) null else wanted
+        }
+    }
+
+    private fun fetchOne(kind: Kind, cat: String, wanted: Set<String>, add: (String, Item) -> Unit): Set<String> =
         call(kind.list, "category_id" to cat) { r ->
             var everything = false // algunos paneles ignoran category_id y devuelven el catálogo entero
             rows(r) { row ->

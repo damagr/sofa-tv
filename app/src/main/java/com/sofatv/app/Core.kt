@@ -92,7 +92,7 @@ object Core {
     var genreVersion by mutableIntStateOf(0)
     var genreText by mutableStateOf("")
     var browse = Kind.main.associateWith { Browse(it) }
-    private fun newBrowse() = Kind.main.associateWith { k -> Browse(k).apply { byGenre = prefs.getBoolean("genre_$k", true) } }
+    private fun newBrowse() = Kind.main.associateWith { k -> Browse(k).apply { byGenre = prefs.getBoolean("genre_$k", k != Kind.MOVIE) } }
 
     /** Foco: se recuerda al salir de una pantalla y se restaura al volver. */
     var focused by mutableStateOf<String?>(null)
@@ -340,8 +340,14 @@ object Core {
     private lateinit var power: android.os.PowerManager
     /** El salvapantallas tapa la app, pero para el sistema el aparato sigue en uso. */
     @Volatile private var dreaming = false
-    /** Con la app a la vista y sin reproducir, con salvapantallas o en reposo; nunca mientras se usa otra app. */
-    private fun mayClassify() = if (phone) visible && playing == null && !saveData() else if (visible) playing == null else dreaming || !power.isInteractive
+    /** Con la app a la vista y sin reproducir, con salvapantallas o en reposo; nunca mientras se usa otra app.
+     *  Mientras se navega por categorías del proveedor no se clasifica: solo al ver temáticas o en reposo. */
+    private fun mayClassify(): Boolean {
+        val wantsGenres = browse.getValue(Kind.MOVIE).byGenre
+        return if (phone) visible && playing == null && !saveData() && wantsGenres
+        else if (visible) playing == null && (wantsGenres || dreaming || !power.isInteractive)
+        else dreaming || !power.isInteractive
+    }
     private var classifyJob: Job? = null
 
     /**
@@ -379,7 +385,11 @@ object Core {
         }
     }
 
-    fun setByGenre(kind: Kind, on: Boolean) { browse.getValue(kind).byGenre = on; prefs.edit { putBoolean("genre_$kind", on) } }
+    fun setByGenre(kind: Kind, on: Boolean) {
+        browse.getValue(kind).byGenre = on
+        prefs.edit { putBoolean("genre_$kind", on) }
+        if (kind == Kind.MOVIE && on) classify()
+    }
 
     fun openCat(kind: Kind, id: String) {
         val b = browse.getValue(kind)
